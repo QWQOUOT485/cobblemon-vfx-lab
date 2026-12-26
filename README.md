@@ -1,43 +1,46 @@
 # 方可夢＋科技整合包
 
-提供玩家**一鍵純補丁更新（保留鍵位與個人化設定）**、**伺服器 AI 自動同步清單**，以及 **Mega 進化特效資源與開發文件**。
+提供玩家**一鍵純補丁更新（保留鍵位與個人化設定）**、**伺服器更新器／跨平台 CLI 自動同步**，以及 **Mega 進化特效資源與開發文件**。
 
 **戰鬥同步研究**　[Roadmap](docs/battle-sync/roadmap.md) · [模組與資料包盤點](docs/battle-sync/research.md) · [同步框架提案](docs/battle-sync/design.md) · [實驗與驗收](docs/battle-sync/lab.md)
 
 > **靈感來源與致謝**：本開源專案的內容基於以下原作者於 Bilibili 的分享進行靈感發想與改編，請前往原影片支持原作者：
 > - **整合包靈感與基礎來自 **在职玩家JoStar**：https://www.bilibili.com/video/BV1WZUVzDEzV/
 > - **招式／技能特效改編來源**：https://www.bilibili.com/video/BV1TRSYzEEDe/
+> - **介面圓體字型**：[justfont open 粉圓 (`jf-openhuninn-2.1`)](https://github.com/justfont/open-huninn-font)（SIL OFL 1.1 開源授權）
 >
-> 本倉庫**不包含**原整合包底包，僅提供增量補丁、自動化更新器與改編／自製特效資源。
+> 本倉庫**不包含**原整合包底包，僅提供增量補丁、Rust 原生自動化更新器與改編／自製特效資源。
 >
-> **AI 輔助聲明**：本開源專案的更新器程式、發佈／同步腳本、部分特效工具與文件皆由 AI 輔助開發與整理。
+> **AI 輔助聲明**：本開源專案的更新器程式、發佈／同步工具、部分特效工具與文件皆由 AI 輔助開發與整理。
 
 ---
 
-## 1. 給玩家：一鍵更新整合包
+## 1. 給玩家：一鍵更新整合包（Rust v3.0.0）
 
 前往 **[Releases 最新版本](https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest)** 下載：
 
-- **`CobblemonUpdater.exe`**（v2.3.1，超夢圖示與封面）
+- **`CobblemonUpdater.exe`**（v3.0.0，Rust 原生核心 · 超夢圖示與封面 · 內嵌 open 粉圓可愛圓體）
 
 使用方式：
 1. 雙擊打開 `CobblemonUpdater.exe`，點 **「選擇資料夾」** 指定你原本的 **`6.1`** 或 **`6.1FIX`** 整合包資料夾（最外層、`.minecraft` 或版本資料夾皆可）。
 2. 視窗只會**先顯示更新內容與補丁大小，不會自動下載**。
 3. 確認後點擊 **「開始下載更新」**，自動保留所有鍵位、光影／畫質、小地圖路徑點、伺服器列表、單人存檔、**自加模組**與**自勾選資源包**。
 
-> 本倉庫**不存放 4.2 GB 整合包底包**，僅保留單一最新 Release 與純增量差異補丁。
+> 本倉庫**不存放 4.2 GB 整合包底包**，僅保留增量差異補丁。舊版 C# `v2.3.1` 更新器可直接透過自更新無縫升級至 Rust `v3.0.0`。
 
 ---
 
-## 2. 給伺服器電腦：一鍵更新器或 AI 自動同步
+## 2. 給伺服器電腦：一鍵更新器（Rust v2.0.0）或跨平台 CLI／AI 同步
 
-**方式 A（推薦管理員直接使用）：** 前往 **[Releases 最新版本](https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest)** 下載 **`CobblemonServerUpdater.exe`**（v1.3.0，裂空座圖示與封面）：
+**方式 A（推薦管理員直接使用）：** 前往 **[Releases 最新版本](https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest)** 下載 **`CobblemonServerUpdater.exe`**（v2.0.0，Rust 原生核心 · 裂空座圖示與封面 · 內嵌 open 粉圓可愛圓體）：
 - 選擇伺服器根目錄（含 `server.properties`、`mods/`），先預覽實際差異（不自動下載、不自動開服）。
-- 預設勾選 **`保護既有設定 (config/)`**，硬性保護世界、權限名單、`server.properties`、FTB 設定、`showdown/`、既有 `config/`/`defaultconfigs/` 與自加模組。
-- 內建 **`模組鎖定管理`**：以權威 `serverManagedMods` 精準鎖定全部官方伺服端模組（不再混入純客戶端模組），須連續 **3 次警告確認**才能解鎖寫入 `server_updater_keep.txt`。
+- 預設勾選 **`保護既有設定 (config/)`**，硬性保護世界（支援自訂 `level-name`）、權限名單、`server.properties`、FTB 設定、`showdown/`、既有 `config/`/`defaultconfigs/` 與自加模組。
+- 內建 **`模組鎖定管理`**：以權威 `serverManagedMods`（202 個伺服端模組）精準鎖定官方伺服端模組，已解鎖項目永遠置頂，須連續 **3 次警告確認**（預設取消）才能解鎖寫入 `server_updater_keep.txt`。
 - 同步前自動備份、驗證 SHA-256，支援「還原上次備份」與安全自更新；完成後至 GSM 面板開服即可。
 
-**方式 B（交給伺服器電腦的 AI 自動同步）：** 把以下這一句直接交給運行伺服器的電腦上的 AI 即可：
+**方式 B（無頭 CLI，Windows／Linux 皆適用）：** 使用 `rust-tools/` 編譯出的 `cobblemon-cli`（v1.0.0），支援 `server-check --json`、`server-sync`、`server-rollback` 與 `verify-manifest`，方便整合至 Linux 伺服器或 GSM 面板。
+
+**方式 C（交給伺服器電腦的 AI 自動同步）：** 把以下這一句直接交給運行伺服器的電腦上的 AI 即可：
 
 ```text
 請下載並嚴格依照這份文件同步伺服器：
@@ -50,15 +53,16 @@ https://raw.githubusercontent.com/QWQOUOT485/lets-go-cobblemon-tech/main/docs/SE
 
 ---
 
-## 3. Release 資產結構（極簡 5 檔，無散落 JSON）
+## 3. Release 資產結構（極簡 4 檔，無散落 JSON）
+
+目前最新版本 **`v6.1FIX.5`**：
 
 | 檔案 | 用途 |
 | --- | --- |
-| `CobblemonUpdater.exe` | 玩家端增量補丁更新器（v2.3.1，超夢圖示與封面，內建 SHA-256 驗證與安全自更新／回滾） |
-| `CobblemonServerUpdater.exe` | 伺服端增量同步器（v1.3.0，裂空座圖示與封面，支援權威 `serverManagedMods`、官方模組鎖定＋3次確認解鎖） |
+| `CobblemonUpdater.exe` | 玩家端增量補丁更新器（Rust **v3.0.0**，超夢圖示與封面，內嵌 open 粉圓圓體，內建 SHA-256 驗證與安全自更新／回滾） |
+| `CobblemonServerUpdater.exe` | 伺服端增量同步器（Rust **v2.0.0**，裂空座圖示與封面，內嵌 open 粉圓圓體，支援權威 `serverManagedMods`、官方模組鎖定＋3次確認解鎖） |
 | `metadata.zip` | 全部中繼清單打包（內含 `manifest.json`、`diff-summary.json`、`file-index.json`、`server-sync.md`） |
-| `patch-v6.1-to-v6.1FIX.3.zip` | 整合差異補丁（給 `v6.1` 玩家一次升到最新） |
-| `patch-hotfix-v6.1FIX.3.zip` | 單模組快更補丁（給 `v6.1FIX.1`／`v6.1FIX.2` 玩家與伺服器） |
+| `patch-v6.1FIX.4-to-v6.1FIX.5.zip` | 最新差異補丁（移除已整合至招式模組的舊版獨立 `Mega_Eclipse_Wide_Lustre.zip`） |
 
 ---
 
@@ -95,3 +99,22 @@ py Wide/build.py "D:\Game\mods\mega_showdown.jar"
 | 更新離線預覽 | `preview_frame`、`generate_previews` |
 
 預覽把實際輸出的特效圖集疊在簡化模型上。球體遮擋、遊戲原粒子和光影效果均為近似。實機驗收要另記遊戲版本、光影、距離和截圖。
+
+---
+
+## Roadmap（開發路線圖）
+
+### ✅ 已完成：非特效工具鏈全面轉 Rust（`rust-tools/`）
+
+- **`cobblemon-core`**：共用核心庫（`metadata.zip` 讀寫、BFS 補丁鏈與 `baseTag` 回退、Rayon 多執行緒 SHA-256、Zip Slip 防護、`fabric.mod.json`／雙用資料包分類、`options.txt` 智慧合併、伺服端硬性保護與動態 `level-name`、`server_updater_keep.txt`、備份與回滾、安全自更新）。
+- **`cobblemon-cli`（v1.0.0）**：統一跨平台發佈與無頭同步工具（取代 PowerShell 5.1／7-Zip 腳本，支援完整目錄比對、單檔快推、純伺服端補丁 `0 MB` 玩家下載、`server-check --json`、`server-sync`、`server-rollback`）。
+- **`CobblemonUpdater.exe`（v3.0.0）**：玩家端原生 Rust GUI（超夢主題、內嵌 `jf-openhuninn-2.1` 圓體字型，與舊版 `v2.3.1` 100% 相容可無縫自更新）。
+- **`CobblemonServerUpdater.exe`（v2.0.0）**：伺服端原生 Rust GUI（裂空座主題、內嵌 `jf-openhuninn-2.1` 圓體字型、`模組鎖定管理` 已解鎖置頂＋3 次警告確認，與舊版 `v1.3.0` 100% 相容可無縫自更新）。
+
+### 🔜 轉 Rust 後的下一階段目標（Post-Rust Goals）
+
+1. **GitHub Actions 自動跨平台 CI/CD**：自動建置 Windows／Linux 執行檔、執行單元與整合測試，並自動產出 SHA-256 發佈至 Release。
+2. **Linux 伺服器原生部署與 GSM 面板深度整合**：串接 `cobblemon-cli server-sync --json`，支援面板一鍵檢查差異、安全停服同步與回滾。
+3. **斷點續傳與壓縮加速**：評估 zstd 補丁壓縮與 HTTP Range 斷點續傳，進一步縮短大型模組更新等待時間。
+4. **正式服效能與世界生成最佳化**：獨立量測與驗收 TerraBlender 1.21.1 地表規則效能修補，以及 `cobblemon:habitats/abandoned_fortress` 越界生成相容性問題。
+5. **特效管線持續擴充**：持續維護與新增 `Wide/`、`Inferno/` 等招式／Mega 進化特效資源與實機驗收紀錄。
