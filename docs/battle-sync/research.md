@@ -2,7 +2,7 @@
 
 [路線圖](roadmap.md) · [框架](design.md) · [實驗表](lab.md) · [噴射火焰 #1](https://github.com/QWQOUOT485/lets-go-cobblemon-tech/issues/1)
 
-**基準**　Minecraft 1.21.1、Fabric、Cobblemon 1.8.4、SAN 1.0.6 ＋ Inferno V4。本頁是本機檔案與編譯後程式的靜態調查。遠端伺服器的實際選檔、出場模型、事件時刻和封包順序仍未量測。下列數字不能直接當成玩家看到的扣血時間。
+**基準**　Minecraft 1.21.1、Fabric、Cobblemon 1.8.4、SAN 1.0.6 ＋ Inferno V4。本頁保留本機檔案與編譯後程式的靜態調查。另見[隔離專服實驗](server-lab.md)。遠端伺服器的實際選檔、出場模型、事件時刻和封包順序仍未量測。下列數字不能直接當成玩家看到的扣血時間。
 
 ## 哪些東西能改變同一招
 
