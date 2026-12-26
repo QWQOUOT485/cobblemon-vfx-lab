@@ -8,7 +8,7 @@
 
 前往 **[Releases 最新版本](https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest)** 下載：
 
-- **`CobblemonUpdater.exe`**（v2.3.0，超夢圖示與封面）
+- **`CobblemonUpdater.exe`**（v2.3.1，超夢圖示與封面）
 
 使用方式：
 1. 雙擊打開 `CobblemonUpdater.exe`，點 **「選擇資料夾」** 指定你原本的 **`6.1`** 或 **`6.1FIX`** 整合包資料夾（最外層、`.minecraft` 或版本資料夾皆可）。
@@ -21,7 +21,7 @@
 
 ## 2. 給伺服器電腦：一鍵更新器或 AI 自動同步
 
-**方式 A（推薦管理員直接使用）：** 前往 **[Releases 最新版本](https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest)** 下載 **`CobblemonServerUpdater.exe`**（v1.1.0，裂空座圖示與封面）：
+**方式 A（推薦管理員直接使用）：** 前往 **[Releases 最新版本](https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest)** 下載 **`CobblemonServerUpdater.exe`**（v1.1.1，裂空座圖示與封面）：
 - 選擇伺服器根目錄（含 `server.properties`、`mods/`），先預覽實際差異（不自動下載、不自動開服）。
 - 預設勾選 **`保護既有設定檔 (config/)`**，硬性保護世界、權限名單、`server.properties`、FTB 設定、`showdown/`、既有 `config/`/`defaultconfigs/`、自加模組與 `server_updater_keep.txt`。
 - 同步前自動備份、驗證 SHA-256，支援「還原上次備份」與安全自更新；完成後至 GSM 面板開服即可。
@@ -43,8 +43,8 @@ https://raw.githubusercontent.com/QWQOUOT485/lets-go-cobblemon-tech/main/docs/SE
 
 | 檔案 | 用途 |
 | --- | --- |
-| `CobblemonUpdater.exe` | 玩家端增量補丁更新器（v2.3.0，超夢圖示與封面，內建 SHA-256 驗證與安全自更新／回滾） |
-| `CobblemonServerUpdater.exe` | 伺服端增量同步器（v1.1.0，裂空座圖示與封面，硬性保護所有既有設定／世界與安全自更新／回滾） |
+| `CobblemonUpdater.exe` | 玩家端增量補丁更新器（v2.3.1，超夢圖示與封面，內建 SHA-256 驗證與安全自更新／回滾） |
+| `CobblemonServerUpdater.exe` | 伺服端增量同步器（v1.1.1，裂空座圖示與封面，硬性保護所有既有設定／世界與安全自更新／回滾） |
 | `metadata.zip` | 全部中繼清單打包（內含 `manifest.json`、`diff-summary.json`、`file-index.json`、`server-sync.md`） |
 | `patch-v6.1-to-v6.1FIX.3.zip` | 整合差異補丁（給 `v6.1` 玩家一次升到最新） |
 | `patch-hotfix-v6.1FIX.3.zip` | 單模組快更補丁（給 `v6.1FIX.1`／`v6.1FIX.2` 玩家與伺服器） |
