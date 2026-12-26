@@ -1,4 +1,14 @@
-# Cobblemon VFX Lab
+# 方可夢＋科技整合包
+
+這個倉庫發布「方可夢＋科技」Cobblemon 整合包，提供 Windows 更新器、整合包檔案和更新清單，也收錄 Mega 進化特效資源與製作文件。
+
+## 整合包下載
+
+[查看最新版與發布說明](https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest) · [歷史版本](https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases)
+
+Windows 玩家可從 Release 的附件下載 `CobblemonUpdater.exe`。發布版支援一鍵下載安裝與增量更新，並保護個人化設定。各版本的下載檔案以 Release 頁面為準。
+
+## Mega 進化特效
 
 目前版本為 [Mega Eclipse Wide Lustre](Wide/release/Mega%20Eclipse%20Wide%20Lustre.zip)。以 Wide 的日夜雙視角影片作為美術基準，保留粉紫球體、旋轉金環、黑白衝擊和最後的 Mega 標記。原始產生器保存在 `wide-original` 標籤。
 
