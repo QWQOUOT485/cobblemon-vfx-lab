@@ -28,7 +28,7 @@
 2. **其他影響伺服端的層級**：
    - `mods/*.jar`：`fabric.mod.json` 內 `environment` 為 `"*"`、`server` 或未指定者必須同步；`environment == "client"`（例如 `jo-battle-hud-compat-*.jar`、`jo-performance-*.jar`）伺服器略過。
    - `config/`：非純客戶端的共通設定與語言檔必須同步（例如 `config/c2me.toml`、`config/global_packs.toml`、`config/modernfix-mixins.properties`、`config/packetfixer.properties`、`config/undergroundmining/language/chinese.json`、`config/ftbquests/quests/lang/zh_cn.snbt` 等）。
-   - `showdown/`：對戰核心腳本（影響雙打卡對戰與魔改特性邏輯），必須同步。
+   - `showdown/`：**Cobblemon 啟動時會自動生成／升級的執行期對戰引擎目錄**，無須手動同步（舊清單若仍列出 `showdown/`，請略過或僅供開服前參考）。
    - `global_packs/`、`datapacks/`、`kubejs/`、`defaultconfigs/`（受保護檔除外）：必須同步。
 3. **只更新 `mods/` 不算更新完成！** 若伺服器先前僅同步過 `mods/`，請務必執行第 5 節的「首次全面查漏補缺（SHA-256 逐檔比對）」。
 
@@ -128,13 +128,15 @@
    - 每個路徑都必須先檢查：
      - 不在受保護路徑清單內（第 3 節）。
      - `Path.GetFullPath(dest)` 必須以 `Path.GetFullPath(ServerDir) + "\"` 開頭（防止路徑穿越）。
-   - 解壓覆蓋 `$toApply` 的所有檔案後，**逐檔重算目標 SHA-256** 確認與 `diff-summary.json` 一致；若任何一檔失敗，立即從步驟 6 備份還原並中止！
+   - 解壓覆蓋 `$toApply` 的所有檔案後，**在開服前**逐檔重算目標 SHA-256 確認與 `diff-summary.json` 一致；若任何一檔失敗，立即從步驟 6 備份還原並中止！
+   - **重要：SHA-256 驗收僅於「解壓後、開服前」執行。** 伺服器啟動後，模組可能會自動重新排版／補齊設定檔欄位，且 Cobblemon 會自動升級 `showdown/`；請勿在開服後重新比對雜湊並誤判為驗收失敗。
    - 刪除 `$toDelete` 列出的舊檔（先清掉 `ReadOnly` 屬性再刪）。
    - 在 `<ServerDir>\server_sync_state.json` 記錄已同步的 `tag`、`updatedAt`、`appliedCount`、`deletedCount`。
    - 清除 `%TEMP%\cobblemon_srv_sync\` 暫存檔。
 8. **重啟伺服器並健檢日誌**：
    - 啟動伺服器，監控 `<ServerDir>\logs\latest.log` 直到出現 `Done (`（開服成功）或報錯。
    - 重點檢查是否有：`Missing dependencies`、`Incompatible mod set`、`Mixin apply failed`、`Failed to load datapacks`、`ERROR`、`Crash`。
+   - **正常可忽略訊息**：魔改資料包（例如 `Stronger Greninja`）因刻意覆蓋原版寶可夢檔案，載入時若出現「檔案已存在」提示但後續仍確認成功載入，屬於正常現象。
    - 若出現異常，立即整理錯誤摘要給管理員（必要時可依步驟 6 的備份還原）。
 
 ---
@@ -224,9 +226,9 @@ if ($toApply.Count -eq 0 -and $toDelete.Count -eq 0) {
 
 每次同步完成後，請在回覆人類管理員前逐項確認：
 
-- [ ] `serverActions.applyFromPatch` 內**每一項**檔案都存在於伺服器且 SHA-256 相符（包含 `mods/`、雙用 `resourcepacks/`、`config/`、`showdown/`）。
+- [ ] **開服前**已完成 `serverActions.applyFromPatch` 內檔案存在性與 SHA-256 驗證（包含 `mods/`、雙用 `resourcepacks/`、`config/`；`showdown/` 為 Cobblemon 自動管理目錄，開服後允許自動升級）。
 - [ ] `serverActions.deleteOnServer` 內**每一項**舊模組已不存在於伺服器 `mods/`。
 - [ ] 沒有任何 `clientOnlyChanges` 或受保護路徑被動到。
-- [ ] 伺服器 `logs/latest.log` 已正常開服至 `Done (`，無缺依賴、崩潰或資料包錯誤。
+- [ ] 伺服器 `logs/latest.log` 已正常開服至 `Done (`，無缺依賴、崩潰或資料包載入失敗（魔改資料包的「檔案已存在」但後續確認載入成功屬正常）。
 - [ ] 已保留備份資料夾路徑，以便隨時回滾。
 - [ ] 若只是測試環境發現無法自動重啟，請明確告訴管理員「哪些檔案已備份／更新，只需重啟伺服器即可」。
