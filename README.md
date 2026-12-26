@@ -5,7 +5,7 @@
 **戰鬥同步研究**　[Roadmap](docs/battle-sync/roadmap.md) · [模組與資料包盤點](docs/battle-sync/research.md) · [同步框架提案](docs/battle-sync/design.md) · [實驗與驗收](docs/battle-sync/lab.md)
 
 > **靈感來源與致謝**：本開源專案的內容基於以下原作者於 Bilibili 的分享進行靈感發想與改編，請前往原影片支持原作者：
-> - **整合包靈感與基礎來自在职玩家JoStar**：https://www.bilibili.com/video/BV1WZUVzDEzV/
+> - **整合包靈感與基礎來自 **在职玩家JoStar**：https://www.bilibili.com/video/BV1WZUVzDEzV/
 > - **招式／技能特效改編來源**：https://www.bilibili.com/video/BV1TRSYzEEDe/
 >
 > 本倉庫**不包含**原整合包底包，僅提供增量補丁、自動化更新器與改編／自製特效資源。
