@@ -1,0 +1,20 @@
+{
+  "required": false,
+  "minVersion": "0.8.7",
+  "package": "tw.astra.trace",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "MoveProbe",
+    "DamageProbe",
+    "FaintProbe",
+    "SourceProbe"
+  ],
+  "client": [
+    "HealthProbe",
+    "PacketProbe",
+    "NozzleProbe"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "astra_battle_observer",
+  "version": "0.1.0",
+  "name": "Battle Sync Observer",
+  "environment": "*",
+  "mixins": [
+    "battlesync.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.16",
+    "minecraft": "1.21.1",
+    "java": ">=21",
+    "cobblemon": ">=1.8.4 <1.8.5"
+  }
+}
