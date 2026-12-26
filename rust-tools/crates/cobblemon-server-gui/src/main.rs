@@ -19,9 +19,9 @@ use cobblemon_core::self_update::{
 };
 use cobblemon_core::sync_server::{
     apply_sync_plan, apply_sync_plan_with_local_zips, build_mod_lock_rows, build_sync_plan,
-    build_sync_plan_from_diffs, default_server_settings_path, load_server_settings,
-    load_server_sync_state, resolve_server_dir, rollback_from_backup, save_server_settings,
-    ModLockKind, ModLockRow, SyncPlan,
+    build_sync_plan_from_diffs, default_server_settings_path, is_server_running,
+    load_server_settings, load_server_sync_state, resolve_server_dir, rollback_from_backup,
+    save_server_settings, ModLockKind, ModLockRow, SyncPlan,
 };
 use cobblemon_core::zip_util::build_patch_zip;
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Stroke, Vec2};
@@ -30,8 +30,8 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-const APP_VERSION: &str = "2.0.2";
-const USER_AGENT: &str = "CobblemonServerUpdater/2.0.2";
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const USER_AGENT: &str = concat!("CobblemonServerUpdater/", env!("CARGO_PKG_VERSION"));
 const LOG_FILE_NAME: &str = "cobblemon-server-self-update.log";
 const COVER_JPG: &[u8] = include_bytes!("../../../assets/rayquaza_server_cover.jpg");
 const ICON_ICO: &[u8] = include_bytes!("../../../assets/rayquaza_server_icon.ico");
@@ -52,6 +52,7 @@ enum WorkerMsg {
         self_update: SelfUpdateCheckResult,
         plan: Option<SyncPlan>,
         plan_err: Option<String>,
+        server_running: bool,
         is_manual: bool,
     },
     CheckFailed(String),
@@ -84,6 +85,7 @@ struct ServerUpdaterApp {
     latest_manifest: Option<Manifest>,
     latest_self_update: Option<SelfUpdateCheckResult>,
     current_plan: Option<SyncPlan>,
+    server_running: bool,
     is_busy: bool,
     status_text: String,
     speed_text: String,
@@ -110,6 +112,7 @@ struct ServerUpdaterApp {
     // Other modals
     show_self_update_modal: bool,
     show_rollback_confirm: bool,
+    show_relock_all_confirm: bool,
     error_popup: Option<String>,
     info_popup: Option<(String, String)>,
     // Async channel
@@ -157,6 +160,7 @@ impl ServerUpdaterApp {
             latest_manifest: None,
             latest_self_update: None,
             current_plan: None,
+            server_running: false,
             is_busy: false,
             status_text: "正在檢查伺服器與遠端差異（不會自動下載、不會自動開服）...".to_string(),
             speed_text: String::new(),
@@ -181,6 +185,7 @@ impl ServerUpdaterApp {
             triple_unlock: None,
             show_self_update_modal: false,
             show_rollback_confirm: false,
+            show_relock_all_confirm: false,
             error_popup: None,
             info_popup: None,
             tx,
@@ -208,30 +213,30 @@ impl ServerUpdaterApp {
     }
 
     fn populate_preview(&mut self) {
-        self.hero_badge = "v6.1FIX.5".to_string();
+        self.hero_badge = "v6.1FIX.6".to_string();
         self.server_dir = Some(PathBuf::from(r"C:\pokemone\sever\sever"));
-        self.local_ver_text = "伺服器版本：v6.1FIX.4".to_string();
+        self.local_ver_text = "伺服器版本：v6.1FIX.5".to_string();
         self.local_dot = theme::ACCENT_AMBER;
-        self.remote_ver_text = "最新版本：v6.1FIX.5".to_string();
+        self.remote_ver_text = "最新版本：v6.1FIX.6".to_string();
         self.remote_dot = theme::ACCENT_EMERALD_SOFT;
         self.pill_text = "待同步".to_string();
         self.pill_bg = Color32::from_rgb(56, 44, 16);
         self.pill_border = Color32::from_rgb(168, 128, 32);
         self.pill_fg = theme::ACCENT_AMBER;
-        self.status_text = "預覽完成：待套用 0 檔、待刪除 1 檔（舊版 Lustre 資源包）".to_string();
-        self.speed_text = "0% · 就緒".to_string();
+        self.status_text = "預覽完成：待套用 1 檔、待刪除 0 檔（純伺服端補丁）".to_string();
+        self.speed_text = "預估 457 KB".to_string();
         self.push_log(
-            "伺服器更新器已升級至 Rust 原生核心 v2.0.0（支援權威 serverManagedMods=202）".to_string(),
+            format!("伺服器更新器升級至 v{APP_VERSION}（支援拖曳資料夾、運行中即時警示與三欄鎖定清單）"),
             theme::ACCENT_EMERALD_SOFT,
             true,
         );
         self.push_log(
-            "  • [待刪除] resourcepacks/Mega_Eclipse_Wide_Lustre.zip（已整合進招式模組）".to_string(),
-            theme::ACCENT_AMBER,
+            "  + [套用] mods/ironfurnacesfabric-1.21.1-1.1.0.jar".to_string(),
+            theme::ACCENT_EMERALD_SOFT,
             false,
         );
         self.push_log(
-            "  • 已保護略過：server.properties / world/ / showdown/ / 既有 config/ / 5 個純伺服端模組".to_string(),
+            "  * [保護略過] server.properties / world/ / showdown/ / 既有 config/".to_string(),
             theme::ACCENT_CYAN,
             false,
         );
@@ -240,6 +245,32 @@ impl ServerUpdaterApp {
             theme::TEXT_SECONDARY,
             false,
         );
+    }
+
+    fn open_folder_in_explorer(dir: &std::path::Path) {
+        #[cfg(windows)]
+        {
+            let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+        }
+    }
+
+    fn select_server_dir(&mut self, folder: &std::path::Path, ctx: egui::Context) {
+        match resolve_server_dir(folder) {
+            Some(sd) => {
+                self.server_dir = Some(sd.clone());
+                self.settings.server_dir = sd.to_string_lossy().to_string();
+                let _ = save_server_settings(&self.settings_path, &self.settings);
+                self.push_log(format!("已選擇伺服器目錄：{}", sd.display()), theme::ACCENT_CYAN, false);
+                self.spawn_check(ctx, true);
+            }
+            None => {
+                self.error_popup = Some("此資料夾找不到 server.properties，請選擇正確的伺服器根目錄。".to_string());
+            }
+        }
     }
 
     fn push_log(&mut self, text: String, color: Color32, bold: bool) {
@@ -257,6 +288,18 @@ impl ServerUpdaterApp {
             if st.tag.is_empty() {
                 self.local_ver_text = "伺服器版本：未記錄".to_string();
                 self.local_dot = theme::ACCENT_AMBER;
+            } else if let (Some(ref m), Some(ref pl)) = (&self.latest_manifest, &self.current_plan) {
+                if !st.tag.eq_ignore_ascii_case(&m.tag)
+                    && pl.needed_apply.is_empty()
+                    && pl.needed_delete.is_empty()
+                    && pl.client_only_skipped_count > 0
+                {
+                    self.local_ver_text = format!("伺服器版本：{}（與 {} 伺服端一致）", st.tag, m.tag);
+                    self.local_dot = theme::ACCENT_EMERALD_SOFT;
+                } else {
+                    self.local_ver_text = format!("伺服器版本：{}", st.tag);
+                    self.local_dot = theme::ACCENT_EMERALD_SOFT;
+                }
             } else {
                 self.local_ver_text = format!("伺服器版本：{}", st.tag);
                 self.local_dot = theme::ACCENT_EMERALD_SOFT;
@@ -294,7 +337,7 @@ impl ServerUpdaterApp {
         );
 
         thread::spawn(move || {
-            let res = (|| -> Result<(Manifest, SelfUpdateCheckResult, Option<SyncPlan>, Option<String>)> {
+            let res = (|| -> Result<(Manifest, SelfUpdateCheckResult, Option<SyncPlan>, Option<String>, bool)> {
                 let raw = fetch_manifest_json(USER_AGENT, 25)?;
                 let manifest: Manifest = serde_json::from_str(&raw)?;
                 if manifest.tag.is_empty() {
@@ -302,6 +345,10 @@ impl ServerUpdaterApp {
                 }
                 let exe = std::env::current_exe().unwrap_or_default();
                 let self_upd = check_self_update(manifest.server_updater_exe.as_ref(), &exe, APP_VERSION);
+                let srv_running = server_dir
+                    .as_ref()
+                    .map(|sd| is_server_running(sd))
+                    .unwrap_or(false);
                 let (plan, plan_err) = if let Some(ref sd) = server_dir {
                     let st = load_server_sync_state(sd);
                     match build_sync_plan(&manifest, sd, &st.tag, protect_cfg, USER_AGENT) {
@@ -311,15 +358,16 @@ impl ServerUpdaterApp {
                 } else {
                     (None, None)
                 };
-                Ok((manifest, self_upd, plan, plan_err))
+                Ok((manifest, self_upd, plan, plan_err, srv_running))
             })();
             match res {
-                Ok((manifest, self_update, plan, plan_err)) => {
+                Ok((manifest, self_update, plan, plan_err, server_running)) => {
                     let _ = tx.send(WorkerMsg::Checked {
                         manifest,
                         self_update,
                         plan,
                         plan_err,
+                        server_running,
                         is_manual,
                     });
                 }
@@ -536,6 +584,7 @@ impl ServerUpdaterApp {
                     self_update,
                     plan,
                     plan_err,
+                    server_running,
                     is_manual,
                 } => {
                     self.is_busy = false;
@@ -545,7 +594,16 @@ impl ServerUpdaterApp {
                     self.latest_manifest = Some(manifest.clone());
                     self.latest_self_update = Some(self_update);
                     self.current_plan = plan.clone();
+                    self.server_running = server_running;
                     self.refresh_labels();
+
+                    if server_running {
+                        self.push_log(
+                            "⚠ 偵測到伺服器正在執行中 — 同步前請先至 GSM 面板安全存檔並關服！".to_string(),
+                            theme::ACCENT_AMBER,
+                            true,
+                        );
+                    }
 
                     if has_upd {
                         self.push_log(
@@ -597,12 +655,24 @@ impl ServerUpdaterApp {
                             self.pill_fg = theme::ACCENT_AMBER;
                             self.progress_permille = 0;
                             self.speed_text = format!("預估 {}", format_bytes(pl.total_download_bytes));
-                            self.status_text = format!(
-                                "待套用 {} 檔、待刪除 {} 檔、已保護略過 {} 檔（點擊「開始同步伺服器」執行）",
-                                pl.needed_apply.len(),
-                                pl.needed_delete.len(),
-                                pl.protected_skipped.len()
-                            );
+                            if self.server_running {
+                                self.pill_text = "運行中·待同步".to_string();
+                                self.pill_bg = Color32::from_rgb(68, 28, 22);
+                                self.pill_border = theme::ACCENT_RED;
+                                self.pill_fg = theme::ACCENT_RED;
+                                self.status_text = format!(
+                                    "⚠ 伺服器執行中！請先關服再同步（待套用 {} 檔、刪除 {} 檔）",
+                                    pl.needed_apply.len(),
+                                    pl.needed_delete.len()
+                                );
+                            } else {
+                                self.status_text = format!(
+                                    "待套用 {} 檔、待刪除 {} 檔、已保護略過 {} 檔（點擊「開始同步伺服器」執行）",
+                                    pl.needed_apply.len(),
+                                    pl.needed_delete.len(),
+                                    pl.protected_skipped.len()
+                                );
+                            }
                             for it in &pl.needed_apply {
                                 self.push_log(format!("  + [套用] {}", it.path), theme::ACCENT_EMERALD_SOFT, false);
                             }
@@ -748,7 +818,14 @@ impl ServerUpdaterApp {
 
                 ui.horizontal(|ui| {
                     ui.label("搜尋：");
-                    ui.add(egui::TextEdit::singleline(&mut self.mod_lock_search).desired_width(190.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.mod_lock_search).desired_width(180.0));
+                    if ui
+                        .add_enabled(!self.mod_lock_search.is_empty(), egui::Button::new("×").min_size(Vec2::new(24.0, 22.0)))
+                        .on_hover_text("清除搜尋")
+                        .clicked()
+                    {
+                        self.mod_lock_search.clear();
+                    }
                     egui::ComboBox::from_id_salt("mod_lock_filter")
                         .selected_text(match self.mod_lock_filter {
                             1 => "官方鎖定",
@@ -773,16 +850,28 @@ impl ServerUpdaterApp {
 
                 ui.add_space(6.0);
                 let q = self.mod_lock_search.trim().to_lowercase();
+                let col_status_w = 114.0;
+                let col_desc_w = 166.0;
                 Frame::NONE
                     .fill(theme::BG_INSET)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER_CARD))
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(Margin::same(6))
                     .show(ui, |ui| {
+                        let inner_w = ui.available_width();
+                        let col_path_w = (inner_w - col_status_w - col_desc_w - 28.0).max(200.0);
+                        // Header row
+                        ui.horizontal(|ui| {
+                            ui.add_sized([col_status_w, 20.0], egui::Label::new(RichText::new("狀態").size(11.5).strong().color(theme::TEXT_MUTED)));
+                            ui.add_sized([col_path_w, 20.0], egui::Label::new(RichText::new("檔案路徑").size(11.5).strong().color(theme::TEXT_MUTED)));
+                            ui.add_sized([col_desc_w, 20.0], egui::Label::new(RichText::new("說明").size(11.5).strong().color(theme::TEXT_MUTED)));
+                        });
+                        ui.separator();
                         egui::ScrollArea::vertical()
-                            .max_height(280.0)
+                            .max_height(265.0)
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
+                                let mut visible_idx = 0usize;
                                 for row in &self.mod_lock_rows {
                                     if self.mod_lock_filter == 1 && row.kind != ModLockKind::OfficialLocked { continue; }
                                     if self.mod_lock_filter == 2 && row.kind != ModLockKind::OfficialUnlocked && row.kind != ModLockKind::CustomKeepEntry { continue; }
@@ -794,14 +883,50 @@ impl ServerUpdaterApp {
                                         continue;
                                     }
                                     let (badge, fg) = match row.kind {
-                                        ModLockKind::OfficialLocked => ("[鎖定] 官方鎖定", theme::ACCENT_EMERALD_SOFT),
-                                        ModLockKind::OfficialUnlocked => ("[解鎖] 已解鎖略過", theme::ACCENT_AMBER),
-                                        ModLockKind::CustomKeepEntry => ("[解鎖] 自訂略過", theme::ACCENT_AMBER),
-                                        ModLockKind::CustomMod => ("[自訂] 自訂模組", theme::ACCENT_CYAN),
+                                        ModLockKind::OfficialLocked => ("官方鎖定", theme::ACCENT_EMERALD_SOFT),
+                                        ModLockKind::OfficialUnlocked => ("已解鎖略過", theme::ACCENT_AMBER),
+                                        ModLockKind::CustomKeepEntry => ("自訂略過", theme::ACCENT_AMBER),
+                                        ModLockKind::CustomMod => ("自訂模組", theme::ACCENT_CYAN),
                                     };
                                     let selected = self.mod_lock_selected.as_deref() == Some(row.rel_path.as_str());
-                                    let label = format!("{badge:<10}  {}   —   {}", row.rel_path, row.desc);
-                                    if ui.selectable_label(selected, RichText::new(label).size(11.5).color(fg)).clicked() {
+                                    let row_bg = if selected {
+                                        Color32::from_rgb(20, 68, 62)
+                                    } else if visible_idx % 2 == 1 {
+                                        Color32::from_rgba_unmultiplied(255, 255, 255, 8)
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    };
+                                    visible_idx += 1;
+
+                                    let row_h = 22.0;
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        Vec2::new(ui.available_width(), row_h),
+                                        egui::Sense::click(),
+                                    );
+                                    if resp.hovered() && !selected {
+                                        ui.painter().rect_filled(rect, CornerRadius::same(3), Color32::from_rgba_unmultiplied(255, 255, 255, 16));
+                                    } else if row_bg != Color32::TRANSPARENT {
+                                        ui.painter().rect_filled(rect, CornerRadius::same(3), row_bg);
+                                    }
+                                    let row_ui_rect = rect.shrink2(Vec2::new(4.0, 2.0));
+                                    ui.scope_builder(egui::UiBuilder::new().max_rect(row_ui_rect), |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.add_sized(
+                                                [col_status_w, row_h - 4.0],
+                                                egui::Label::new(RichText::new(badge).size(11.5).strong().color(fg)).selectable(false),
+                                            );
+                                            ui.add_sized(
+                                                [col_path_w, row_h - 4.0],
+                                                egui::Label::new(RichText::new(&row.rel_path).size(11.5).color(theme::TEXT_PRIMARY)).truncate().selectable(false),
+                                            );
+                                            ui.add_sized(
+                                                [col_desc_w, row_h - 4.0],
+                                                egui::Label::new(RichText::new(&row.desc).size(11.5).color(theme::TEXT_SECONDARY)).truncate().selectable(false),
+                                            );
+                                        });
+                                    });
+                                    let resp = resp.on_hover_text(format!("{}\n{}", row.rel_path, row.desc));
+                                    if resp.clicked() {
                                         self.mod_lock_selected = Some(row.rel_path.clone());
                                     }
                                 }
@@ -850,12 +975,7 @@ impl ServerUpdaterApp {
                     }
 
                     if ui.add_enabled(!self.mod_lock_keep.is_empty(), egui::Button::new("全部恢復官方鎖定")).clicked() {
-                        self.mod_lock_keep.clear();
-                        if let Some(ref sd) = self.server_dir {
-                            let _ = srv_prot::save_custom_keep_list(sd, &self.mod_lock_keep);
-                        }
-                        self.mod_lock_dirty = true;
-                        self.reload_mod_lock_rows();
+                        self.show_relock_all_confirm = true;
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -963,6 +1083,49 @@ impl ServerUpdaterApp {
 impl eframe::App for ServerUpdaterApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.process_messages(ctx);
+
+        // Close topmost modal on Escape
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.error_popup.is_some() {
+                self.error_popup = None;
+            } else if self.info_popup.is_some() {
+                self.info_popup = None;
+            } else if self.triple_unlock.is_some() {
+                self.triple_unlock = None;
+            } else if self.show_relock_all_confirm {
+                self.show_relock_all_confirm = false;
+            } else if self.show_rollback_confirm {
+                self.show_rollback_confirm = false;
+            } else if self.show_self_update_modal {
+                self.show_self_update_modal = false;
+            } else if self.show_mod_lock {
+                self.show_mod_lock = false;
+                if self.mod_lock_dirty {
+                    self.mod_lock_dirty = false;
+                    self.spawn_check(ctx.clone(), false);
+                }
+            }
+        }
+
+        // Drag-and-drop server folder selection
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
+        if !self.is_busy && !self.show_mod_lock {
+            if let Some(first_path) = dropped.first() {
+                let target = if first_path.is_dir() {
+                    first_path.as_path()
+                } else {
+                    first_path.parent().unwrap_or(first_path.as_path())
+                };
+                self.select_server_dir(target, ctx.clone());
+            }
+        }
+        let is_hovering_file = ctx.input(|i| !i.raw.hovered_files.is_empty());
 
         // Hero Banner
         egui::TopBottomPanel::top("hero")
@@ -1107,31 +1270,26 @@ impl eframe::App for ServerUpdaterApp {
                                 .corner_radius(CornerRadius::same(6))
                                 .inner_margin(Margin::symmetric(10, 6))
                                 .show(ui, |ui| {
-                                    ui.set_min_width((ui.available_width() - 224.0).max(160.0));
+                                    let box_w = (ui.available_width() - 316.0).max(160.0);
+                                    ui.set_width(box_w);
                                     let dir_str = self
                                         .server_dir
                                         .as_ref()
                                         .map(|d| d.to_string_lossy().to_string())
-                                        .unwrap_or_else(|| "尚未選擇伺服器根目錄（含 server.properties）".to_string());
+                                        .unwrap_or_else(|| "尚未選擇伺服器根目錄（可拖曳至此或點右側選擇）".to_string());
                                     ui.add(egui::Label::new(RichText::new(dir_str).size(12.0).color(theme::TEXT_SECONDARY)).truncate());
                                 });
-                            if ui.add_enabled(!self.is_busy, egui::Button::new("選擇伺服器資料夾").min_size(Vec2::new(124.0, 30.0))).clicked() {
+                            if ui.add_enabled(!self.is_busy, egui::Button::new("選擇伺服器資料夾").min_size(Vec2::new(120.0, 30.0))).clicked() {
                                 if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                                    match resolve_server_dir(&folder) {
-                                        Some(sd) => {
-                                            self.server_dir = Some(sd.clone());
-                                            self.settings.server_dir = sd.to_string_lossy().to_string();
-                                            let _ = save_server_settings(&self.settings_path, &self.settings);
-                                            self.push_log(format!("已選擇伺服器目錄：{}", sd.display()), theme::ACCENT_CYAN, false);
-                                            self.spawn_check(ctx.clone(), true);
-                                        }
-                                        None => {
-                                            self.error_popup = Some("此資料夾找不到 server.properties，請選擇正確的伺服器根目錄。".to_string());
-                                        }
-                                    }
+                                    self.select_server_dir(&folder, ctx.clone());
                                 }
                             }
-                            if ui.add_enabled(!self.is_busy, egui::Button::new("重新檢查").min_size(Vec2::new(82.0, 30.0))).clicked() {
+                            if ui.add_enabled(self.server_dir.is_some(), egui::Button::new("開啟資料夾").min_size(Vec2::new(84.0, 30.0))).clicked() {
+                                if let Some(ref sd) = self.server_dir {
+                                    Self::open_folder_in_explorer(sd);
+                                }
+                            }
+                            if ui.add_enabled(!self.is_busy, egui::Button::new("重新檢查").min_size(Vec2::new(78.0, 30.0))).clicked() {
                                 self.spawn_check(ctx.clone(), true);
                             }
                         });
@@ -1223,6 +1381,8 @@ impl eframe::App for ServerUpdaterApp {
                             if log_p.is_file() {
                                 #[cfg(windows)]
                                 let _ = std::process::Command::new("notepad.exe").arg(&log_p).spawn();
+                                #[cfg(not(windows))]
+                                let _ = std::process::Command::new("xdg-open").arg(&log_p).spawn();
                             } else {
                                 self.info_popup = Some(("找不到日誌".to_string(), format!("找不到 {}", log_p.display())));
                             }
@@ -1318,6 +1478,62 @@ impl eframe::App for ServerUpdaterApp {
                         self.info_popup = None;
                     }
                 });
+        }
+
+        if self.show_relock_all_confirm {
+            let cnt = self.mod_lock_keep.len();
+            egui::Window::new("確認全部恢復官方鎖定")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.set_max_width(420.0);
+                    ui.label(format!("確定要清空 server_updater_keep.txt 內的 {cnt} 筆自訂保留／解鎖項目，並將所有官方項目恢復鎖定嗎？"));
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        let cancel_btn = egui::Button::new(RichText::new("取消").strong().color(Color32::WHITE))
+                            .fill(Color32::from_rgb(16, 110, 82))
+                            .stroke(Stroke::new(1.0_f32, theme::ACCENT_EMERALD_SOFT));
+                        if ui.add(cancel_btn).clicked() {
+                            self.show_relock_all_confirm = false;
+                        }
+                        if ui.button(RichText::new("確定全部恢復鎖定").color(theme::ACCENT_AMBER)).clicked() {
+                            self.show_relock_all_confirm = false;
+                            self.mod_lock_keep.clear();
+                            if let Some(ref sd) = self.server_dir {
+                                let _ = srv_prot::save_custom_keep_list(sd, &self.mod_lock_keep);
+                            }
+                            self.mod_lock_dirty = true;
+                            self.reload_mod_lock_rows();
+                        }
+                    });
+                });
+        }
+
+        if is_hovering_file && !self.is_busy && !self.show_mod_lock {
+            let screen = ctx.content_rect();
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("srv_drop_overlay"),
+            ));
+            painter.rect_filled(
+                screen,
+                0.0,
+                Color32::from_rgba_unmultiplied(6, 52, 46, 200),
+            );
+            painter.rect_stroke(
+                screen.shrink(14.0),
+                CornerRadius::same(14),
+                Stroke::new(2.5_f32, theme::ACCENT_EMERALD_SOFT),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                screen.center(),
+                egui::Align2::CENTER_CENTER,
+                "放開即可指定伺服器資料夾",
+                egui::FontId::proportional(24.0),
+                Color32::WHITE,
+            );
         }
 
         self.handle_screenshot(ctx);
@@ -1559,9 +1775,22 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    eframe::run_native(
+    if let Err(e) = eframe::run_native(
         "方可夢伺服器更新器",
         options,
         Box::new(move |cc| Ok(Box::new(ServerUpdaterApp::new(cc, updated_from, preview_out)))),
-    )
+    ) {
+        let log_path = std::env::temp_dir().join("cobblemon-server-updater-startup-error.log");
+        let msg = format!(
+            "方可夢伺服器更新器 v{APP_VERSION} 啟動失敗：\n{e}\n\n提示：若為顯示卡驅動或遠端桌面相容問題，請改用指令列加上 --software 參數啟動。"
+        );
+        let _ = std::fs::write(&log_path, &msg);
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("方可夢伺服器更新器 — 啟動失敗")
+            .set_description(&format!("{msg}\n\n錯誤紀錄：{}\n", log_path.display()))
+            .show();
+        return Err(e);
+    }
+    Ok(())
 }

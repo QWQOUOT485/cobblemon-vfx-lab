@@ -10,8 +10,9 @@ fn main() {
             res.set_icon(&icon_dst.to_string_lossy());
             res.set("ProductName", "Cobblemon Auto Updater");
             res.set("FileDescription", "方可夢啟動更新器 (Rust)");
-            res.set("ProductVersion", "3.0.2");
-            res.set("FileVersion", "3.0.2.0");
+            let ver = env!("CARGO_PKG_VERSION");
+            res.set("ProductVersion", ver);
+            res.set("FileVersion", &format!("{ver}.0"));
             if let Err(e) = res.compile() {
                 println!("cargo:warning=winresource failed: {e}");
             }

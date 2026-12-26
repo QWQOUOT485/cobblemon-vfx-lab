@@ -73,6 +73,13 @@ fn read_exe_product_version(_exe_path: &Path) -> Option<String> {
     None
 }
 
+pub fn preview_overlay_mapping(
+    spec: &str,
+    products_root: &Path,
+) -> Result<(String, PathBuf, String)> {
+    resolve_overlay_mapping(spec, products_root)
+}
+
 fn resolve_overlay_mapping(
     spec: &str,
     products_root: &Path,
@@ -246,7 +253,10 @@ fn build_server_sync_markdown(
     };
     let mut sb = String::new();
     sb.push_str(&format!("# 伺服器同步清單：{ver_name} ({to_tag})\n\n"));
-    sb.push_str("> 本文件由 `cobblemon-cli`（Rust v1.1.0，雙包自動拆分模式）自動產生，供**另一台電腦上的 AI／管理員**精準更新伺服器使用。\n");
+    sb.push_str(&format!(
+        "> 本文件由 `cobblemon-cli`（Rust v{}，雙包自動拆分模式）自動產生，供**另一台電腦上的 AI／管理員**精準更新伺服器使用。\n",
+        env!("CARGO_PKG_VERSION")
+    ));
     sb.push_str("> 請注意：本整合包啟用了 `global_packs.toml` 將 `resourcepacks/` 列為全域資料包來源，因此**雙用資源包（含 `data/`）與 `config/`、`global_packs/` 都可能影響伺服端邏輯**，只更新 `mods/` 不算更新完成！\n\n");
     sb.push_str(&format!("- **版本變更**：`{from_tag}` → `{to_tag}`\n"));
     if server_patch_size > 0 {
@@ -496,7 +506,6 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
     println!("[3/4] 正在計算差異並打包純增量補丁...");
     let mut added: Vec<String> = Vec::new();
     let mut modified: Vec<String> = Vec::new();
-    let mut changed_files: Vec<String> = Vec::new();
     let mut deleted: Vec<String> = Vec::new();
     let mut group_stats: BTreeMap<String, usize> = BTreeMap::new();
 
@@ -504,12 +513,10 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
         match prev_index.get(k) {
             None => {
                 added.push(k.clone());
-                changed_files.push(k.clone());
                 *group_stats.entry(get_diff_group(k).to_string()).or_insert(0) += 1;
             }
             Some(old_v) if !old_v.sha256.eq_ignore_ascii_case(&v.sha256) => {
                 modified.push(k.clone());
-                changed_files.push(k.clone());
                 *group_stats.entry(get_diff_group(k).to_string()).or_insert(0) += 1;
             }
             _ => {}
@@ -635,16 +642,39 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
         }
     }
 
-    // Add explicit --server-only files ONLY into server_patch_root (0 MB for players!)
+    // Pre-check server-only files against prev_index to prevent duplicate releases (e.g., v6.1FIX.6 -> v6.1FIX.7)
+    let mut resolved_server_only: Vec<(String, PathBuf, u64, String, bool)> = Vec::new();
     for spec in &opts.server_only_files {
         let (rel, local_path, _) = resolve_overlay_mapping(spec, &products_root)?;
+        let sz = std::fs::metadata(&local_path)?.len();
+        let sha = compute_sha256(&local_path)?;
+        let is_dup = prev_index
+            .get(&rel)
+            .map(|old| old.sha256.eq_ignore_ascii_case(&sha))
+            .unwrap_or(false);
+        if is_dup {
+            println!("  ⚠️  警告：{rel} 內容與上一版 ({prev_tag}) 完全相同！");
+        }
+        resolved_server_only.push((rel, local_path, sz, sha, is_dup));
+    }
+
+    if added.is_empty()
+        && modified.is_empty()
+        && deleted.is_empty()
+        && opts.server_only_delete_rel_paths.is_empty()
+        && !resolved_server_only.is_empty()
+        && resolved_server_only.iter().all(|(_, _, _, _, is_dup)| *is_dup)
+    {
+        bail!("所有指定的純伺服端檔案與上一版 ({prev_tag}) 完全相同，無須重複發佈。");
+    }
+
+    // Add explicit --server-only files ONLY into server_patch_root (0 MB for players!)
+    for (rel, local_path, sz, sha, _) in resolved_server_only {
         let dst = srv_root.join(&rel);
         if let Some(p) = dst.parent() {
             std::fs::create_dir_all(p)?;
         }
         std::fs::copy(&local_path, &dst)?;
-        let sz = std::fs::metadata(&dst)?.len();
-        let sha = compute_sha256(&dst)?;
         if server_zip_seen.insert(rel.to_lowercase()) {
             server_zip_files.push(rel.clone());
         }

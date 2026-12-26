@@ -149,7 +149,11 @@ pub fn head_check(url: &str, user_agent: &str) -> (bool, String) {
         Ok(resp) => {
             let code = resp.status().as_u16();
             let len = resp.content_length().unwrap_or(0);
-            let info = format!("HTTP {code} ({})", format_bytes(len));
+            let info = if len > 0 {
+                format!("HTTP {code} ({})", format_bytes(len))
+            } else {
+                format!("HTTP {code}")
+            };
             (resp.status().is_success() || resp.status().is_redirection(), info)
         }
         Err(e) => (false, e.to_string()),

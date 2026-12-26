@@ -25,8 +25,8 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-const APP_VERSION: &str = "3.0.2";
-const USER_AGENT: &str = "CobblemonPatchUpdater/3.0.2";
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const USER_AGENT: &str = concat!("CobblemonPatchUpdater/", env!("CARGO_PKG_VERSION"));
 const LOG_FILE_NAME: &str = "cobblemon-self-update.log";
 const COVER_JPG: &[u8] = include_bytes!("../../../assets/mewtwo_cover.jpg");
 const ICON_ICO: &[u8] = include_bytes!("../../../assets/mewtwo_icon.ico");
@@ -52,6 +52,7 @@ enum WorkerMsg {
         manifest: Manifest,
         pcl_exe: Option<PathBuf>,
         auto_launch: bool,
+        did_apply_patch: bool,
     },
     UpdateFailed(String),
     SelfUpdateReadyToExit(String),
@@ -80,6 +81,8 @@ struct UpdaterApp {
     pill_border: Color32,
     pill_fg: Color32,
     primary_btn_text: String,
+    is_up_to_date: bool,
+    can_offline_launch: bool,
     logs: Vec<LogLine>,
     last_notes_key: String,
     show_self_update_modal: bool,
@@ -142,6 +145,8 @@ impl UpdaterApp {
             pill_border: Color32::from_rgb(71, 85, 105),
             pill_fg: theme::TEXT_SECONDARY,
             primary_btn_text: "開始下載更新".to_string(),
+            is_up_to_date: false,
+            can_offline_launch: false,
             logs: Vec::new(),
             last_notes_key: String::new(),
             show_self_update_modal: false,
@@ -173,10 +178,10 @@ impl UpdaterApp {
     }
 
     fn populate_preview(&mut self) {
-        self.hero_badge = "v6.1FIX.5".to_string();
-        self.local_ver_text = "本地版本：v6.1FIX.4".to_string();
+        self.hero_badge = "v6.1FIX.6".to_string();
+        self.local_ver_text = "本地版本：v6.1FIX.5".to_string();
         self.local_dot = theme::ACCENT_AMBER;
-        self.remote_ver_text = "最新補丁：v6.1FIX.5".to_string();
+        self.remote_ver_text = "最新補丁：v6.1FIX.6".to_string();
         self.remote_dot = theme::ACCENT_CYAN;
         self.pill_text = "有可用更新".to_string();
         self.pill_bg = Color32::from_rgb(54, 42, 20);
@@ -185,19 +190,109 @@ impl UpdaterApp {
         self.version_dir = Some(PathBuf::from(
             r"D:\寶可夢工作\game\.minecraft\versions\Lets go cobblemon master [6.1FIX]",
         ));
-        self.status_text = "有新補丁 v6.1FIX.5（約 5.8 KB），點擊「開始下載更新」。".to_string();
+        self.status_text = "有新補丁 v6.1FIX.6（約 457 KB），點擊「開始下載更新」。".to_string();
         self.speed_text = "65%  ·  18.4 MB/s".to_string();
         self.progress_permille = 650;
         self.primary_btn_text = "開始下載更新".to_string();
         self.push_log(
-            "最新補丁：方可夢 6.1FIX.5+科技（移除舊版獨立 Lustre 資源包） (v6.1FIX.5)".to_string(),
+            "最新補丁：方可夢 6.1FIX.6+科技（雙包自動分流） (v6.1FIX.6)".to_string(),
             theme::ACCENT_GREEN,
             false,
         );
-        self.push_log("【v6.1FIX.5 更新內容】".to_string(), theme::ACCENT_CYAN, true);
-        self.push_log("  • 移除已整合至招式模組的舊版 Mega_Eclipse_Wide_Lustre.zip".to_string(), theme::TEXT_PRIMARY, false);
-        self.push_log("  • 更新器全面升級至 Rust 原生核心 v3.0.0（更輕、更快、零依賴）".to_string(), theme::TEXT_PRIMARY, false);
+        self.push_log("【v6.1FIX.6 更新內容】".to_string(), theme::ACCENT_CYAN, true);
+        self.push_log(
+            format!("  • 更新器升級至 v{APP_VERSION}：支援拖曳資料夾、離線啟動、開啟資料夾與重新檢查"),
+            theme::TEXT_PRIMARY,
+            false,
+        );
+        self.push_log("  • 玩家端與伺服端補丁已自動分流，只下載需要的檔案".to_string(), theme::TEXT_PRIMARY, false);
         self.push_log("  • 開啟時絕不自動下載，自動保留所有鍵位、光影、地圖與自加模組".to_string(), theme::TEXT_PRIMARY, false);
+    }
+
+    fn open_folder_in_explorer(dir: &std::path::Path) {
+        #[cfg(windows)]
+        {
+            let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+        }
+    }
+
+    fn select_version_dir(&mut self, folder: &std::path::Path) {
+        match resolve_version_dir(folder) {
+            Some(v) => {
+                self.version_dir = Some(v.clone());
+                self.settings.game_dir = v.to_string_lossy().to_string();
+                let _ = save_client_settings(&self.settings_path, &self.settings);
+                self.last_notes_key.clear();
+                self.push_log(format!("已選擇整合包：{}", v.display()), theme::ACCENT_CYAN, false);
+                if self.latest_manifest.is_none() {
+                    self.can_offline_launch = true;
+                }
+                self.refresh_version_labels();
+            }
+            None => {
+                self.error_popup = Some(
+                    "此資料夾內找不到 mods/ 或 options.txt，請選擇整合包外層、.minecraft 或版本資料夾。".to_string(),
+                );
+            }
+        }
+    }
+
+    fn launch_pcl_now(&mut self) {
+        let Some(ver_dir) = self.version_dir.clone() else {
+            self.info_popup = Some((
+                "提醒".to_string(),
+                "請先點擊「選擇資料夾」指定你原本的整合包位置！".to_string(),
+            ));
+            return;
+        };
+        if let Some(m) = self.latest_manifest.clone() {
+            let mut st = load_updater_state(&ver_dir);
+            if !st.installed_tag.eq_ignore_ascii_case(&m.tag) {
+                st.installed_tag = m.tag;
+                st.installed_version_name = m.version_name;
+                let _ = save_updater_state(&ver_dir, &mut st);
+                self.refresh_version_labels();
+            }
+        }
+        match find_pcl_exe(&ver_dir) {
+            Some(pcl) => {
+                match std::process::Command::new(&pcl)
+                    .current_dir(pcl.parent().unwrap_or_else(|| std::path::Path::new(".")))
+                    .spawn()
+                {
+                    Ok(_) => {
+                        self.status_text = "已啟動 Plain Craft Launcher 2。".to_string();
+                        self.push_log("已啟動 Plain Craft Launcher 2。".to_string(), theme::ACCENT_CYAN, false);
+                    }
+                    Err(e) => {
+                        self.error_popup = Some(format!("啟動 Plain Craft Launcher 2 失敗：{e}"));
+                    }
+                }
+            }
+            None => {
+                self.push_log(
+                    "找不到 Plain Craft Launcher 2.exe，請手動開啟啟動器。".to_string(),
+                    theme::ACCENT_AMBER,
+                    false,
+                );
+                self.info_popup = Some((
+                    "找不到啟動器".to_string(),
+                    "在整合包資料夾附近找不到 Plain Craft Launcher 2.exe。\n請手動開啟啟動器，或點「開啟資料夾」確認路徑。".to_string(),
+                ));
+            }
+        }
+    }
+
+    fn run_primary_action(&mut self, ctx: egui::Context) {
+        if self.is_up_to_date || (self.can_offline_launch && self.latest_manifest.is_none() && self.version_dir.is_some()) {
+            self.launch_pcl_now();
+        } else {
+            self.spawn_update_pipeline(ctx, false);
+        }
     }
 
     fn push_log(&mut self, text: String, color: Color32, bold: bool) {
@@ -238,16 +333,18 @@ impl UpdaterApp {
             self.remote_dot = theme::ACCENT_CYAN;
 
             if self.version_dir.is_none() {
+                self.is_up_to_date = false;
                 self.primary_btn_text = "請先選資料夾".to_string();
                 self.pill_text = "未選目錄".to_string();
                 self.pill_bg = Color32::from_rgb(30, 41, 59);
                 self.pill_border = Color32::from_rgb(71, 85, 105);
                 self.pill_fg = Color32::from_rgb(203, 213, 225);
-                self.status_text = "請先點擊「選擇資料夾」指定你原本的整合包位置。".to_string();
+                self.status_text = "請先點擊「選擇資料夾」或直接拖曳整合包資料夾到此視窗。".to_string();
                 return;
             }
 
             if local_tag.eq_ignore_ascii_case(&m.tag) {
+                self.is_up_to_date = true;
                 self.primary_btn_text = "啟動遊戲".to_string();
                 self.local_dot = theme::ACCENT_GREEN;
                 self.pill_text = "已是最新".to_string();
@@ -260,12 +357,14 @@ impl UpdaterApp {
                 self.log_notes_if_changed(&m, None, true);
             } else {
                 let from_tag = if local_tag.is_empty() { &m.base_tag } else { &local_tag };
+                self.is_up_to_date = false;
                 self.primary_btn_text = "開始下載更新".to_string();
                 self.local_dot = theme::ACCENT_AMBER;
                 if let Some((chain, used_fb)) =
                     find_patch_chain_with_fallback(&m.patches, from_tag, &m.base_tag, &m.tag)
                 {
                     if !chain_has_client_changes(&chain) {
+                        self.is_up_to_date = true;
                         self.primary_btn_text = "啟動遊戲".to_string();
                         self.local_dot = theme::ACCENT_GREEN;
                         self.pill_text = "已是最新".to_string();
@@ -338,6 +437,8 @@ impl UpdaterApp {
                     self.status_text = format!("找不到從 {from_tag} 到 {} 的補丁鏈。", m.tag);
                 }
             }
+        } else if self.can_offline_launch && self.version_dir.is_some() {
+            self.primary_btn_text = "離線啟動遊戲".to_string();
         }
     }
 
@@ -439,7 +540,7 @@ impl UpdaterApp {
         let auto_launch = self.settings.auto_launch;
 
         thread::spawn(move || {
-            let res = (|| -> Result<(Manifest, Option<PathBuf>)> {
+            let res = (|| -> Result<(Manifest, Option<PathBuf>, bool)> {
                 let _ = tx.send(WorkerMsg::Status("正在檢查最新補丁...".to_string(), String::new(), Some(0)));
                 let raw = fetch_manifest_json(USER_AGENT, 20)?;
                 let manifest: Manifest = serde_json::from_str(&raw)?;
@@ -450,7 +551,7 @@ impl UpdaterApp {
                 let pcl_exe = find_pcl_exe(&ver_dir);
                 let up_to_date = !force_reapply && state.installed_tag.eq_ignore_ascii_case(&manifest.tag);
                 if up_to_date {
-                    return Ok((manifest, pcl_exe));
+                    return Ok((manifest, pcl_exe, false));
                 }
                 if is_version_running(&ver_dir) {
                     bail!("偵測到 Minecraft 正在執行。\n請先完全關閉遊戲，再點擊「開始下載更新」！");
@@ -482,7 +583,7 @@ impl UpdaterApp {
                         theme::ACCENT_GREEN,
                         false,
                     ));
-                    return Ok((manifest, pcl_exe));
+                    return Ok((manifest, pcl_exe, false));
                 }
 
                 let tx_s = tx.clone();
@@ -522,15 +623,16 @@ impl UpdaterApp {
                 state.installed_version_name = manifest.version_name.clone();
                 state.installed_managed_mods = manifest.managed_mods.clone();
                 save_updater_state(&ver_dir, &mut state)?;
-                Ok((manifest, pcl_exe))
+                Ok((manifest, pcl_exe, true))
             })();
 
             match res {
-                Ok((manifest, pcl_exe)) => {
+                Ok((manifest, pcl_exe, did_apply_patch)) => {
                     let _ = tx.send(WorkerMsg::UpdateDone {
                         manifest,
                         pcl_exe,
                         auto_launch,
+                        did_apply_patch,
                     });
                 }
                 Err(e) => {
@@ -672,34 +774,65 @@ impl UpdaterApp {
                 }
                 WorkerMsg::VersionCheckFailed(err) => {
                     self.is_busy = false;
+                    self.can_offline_launch = self.version_dir.is_some();
+                    self.pill_text = "離線模式".to_string();
+                    self.pill_bg = Color32::from_rgb(56, 38, 16);
+                    self.pill_border = Color32::from_rgb(168, 128, 32);
+                    self.pill_fg = theme::ACCENT_AMBER;
                     self.status_text = format!("檢查版本失敗：{err}");
                     self.push_log(format!("檢查版本失敗：{err}"), theme::ACCENT_RED, false);
+                    if self.version_dir.is_some() {
+                        self.primary_btn_text = "離線啟動遊戲".to_string();
+                        self.push_log("仍可點擊「離線啟動遊戲」直接開啟 PCL2。".to_string(), theme::ACCENT_AMBER, false);
+                    }
                 }
                 WorkerMsg::UpdateDone {
                     manifest,
                     pcl_exe,
                     auto_launch,
+                    did_apply_patch,
                 } => {
                     self.is_busy = false;
+                    self.can_offline_launch = false;
                     self.latest_manifest = Some(manifest.clone());
                     self.progress_permille = 1000;
                     self.speed_text = "100%".to_string();
-                    self.status_text = "補丁更新完成！".to_string();
-                    self.push_log(
-                        format!(
-                            "已順利更新至 {} ({})！所有鍵位、光影、地圖與自加模組皆已保留。",
-                            manifest.version_name, manifest.tag
-                        ),
-                        theme::ACCENT_GREEN,
-                        true,
-                    );
+                    self.status_text = if did_apply_patch {
+                        "補丁更新完成！".to_string()
+                    } else {
+                        "已是最新補丁版本！".to_string()
+                    };
+                    if did_apply_patch {
+                        self.push_log(
+                            format!(
+                                "已順利更新至 {} ({})！所有鍵位、光影、地圖與自加模組皆已保留。",
+                                manifest.version_name, manifest.tag
+                            ),
+                            theme::ACCENT_GREEN,
+                            true,
+                        );
+                    }
                     self.refresh_version_labels();
-                    if auto_launch {
-                        if let Some(pcl) = pcl_exe {
-                            let _ = std::process::Command::new(&pcl)
-                                .current_dir(pcl.parent().unwrap_or_else(|| std::path::Path::new(".")))
-                                .spawn();
-                            self.push_log("已啟動 Plain Craft Launcher 2。".to_string(), theme::ACCENT_CYAN, false);
+                    let should_launch = !did_apply_patch || auto_launch;
+                    if should_launch {
+                        match pcl_exe {
+                            Some(pcl) => {
+                                let _ = std::process::Command::new(&pcl)
+                                    .current_dir(pcl.parent().unwrap_or_else(|| std::path::Path::new(".")))
+                                    .spawn();
+                                self.push_log("已啟動 Plain Craft Launcher 2。".to_string(), theme::ACCENT_CYAN, false);
+                            }
+                            None => {
+                                self.push_log(
+                                    "找不到 Plain Craft Launcher 2.exe，請手動開啟啟動器。".to_string(),
+                                    theme::ACCENT_AMBER,
+                                    false,
+                                );
+                                self.info_popup = Some((
+                                    "找不到啟動器".to_string(),
+                                    "找不到 Plain Craft Launcher 2.exe，請手動開啟啟動器，或點「開啟資料夾」確認路徑。".to_string(),
+                                ));
+                            }
                         }
                     }
                 }
@@ -772,6 +905,37 @@ impl UpdaterApp {
 impl eframe::App for UpdaterApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.process_messages(ctx);
+
+        // Close modals with Escape
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.error_popup.is_some() {
+                self.error_popup = None;
+            } else if self.info_popup.is_some() {
+                self.info_popup = None;
+            } else if self.show_self_update_modal {
+                self.show_self_update_modal = false;
+            }
+        }
+
+        // Drag-and-drop folder selection
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
+        if !self.is_busy {
+            if let Some(first_path) = dropped.first() {
+                let target = if first_path.is_dir() {
+                    first_path.as_path()
+                } else {
+                    first_path.parent().unwrap_or(first_path.as_path())
+                };
+                self.select_version_dir(target);
+            }
+        }
+        let is_hovering_file = ctx.input(|i| !i.raw.hovered_files.is_empty());
 
         // Hero Banner
         egui::TopBottomPanel::top("hero")
@@ -933,34 +1097,33 @@ impl eframe::App for UpdaterApp {
                                 .corner_radius(CornerRadius::same(6))
                                 .inner_margin(Margin::symmetric(10, 6))
                                 .show(ui, |ui| {
-                                    ui.set_min_width((ui.available_width() - 122.0).max(200.0));
+                                    let box_w = (ui.available_width() - 288.0).max(160.0);
+                                    ui.set_width(box_w);
                                     let dir_str = self
                                         .version_dir
                                         .as_ref()
                                         .map(|d| d.to_string_lossy().to_string())
-                                        .unwrap_or_else(|| "尚未選擇整合包資料夾（請點右側選擇）".to_string());
+                                        .unwrap_or_else(|| "尚未選擇整合包資料夾（可拖曳至此或點右側選擇）".to_string());
                                     ui.add(egui::Label::new(RichText::new(dir_str).size(12.0).color(theme::TEXT_SECONDARY)).truncate());
                                 });
-                            let pick_btn = egui::Button::new(RichText::new("選擇資料夾").size(12.5).strong())
-                                .min_size(Vec2::new(108.0, 30.0));
+                            let pick_btn = egui::Button::new(RichText::new("選擇資料夾").size(12.0).strong())
+                                .min_size(Vec2::new(92.0, 30.0));
                             if ui.add_enabled(!self.is_busy, pick_btn).clicked() {
                                 if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                                    match resolve_version_dir(&folder) {
-                                        Some(v) => {
-                                            self.version_dir = Some(v.clone());
-                                            self.settings.game_dir = v.to_string_lossy().to_string();
-                                            let _ = save_client_settings(&self.settings_path, &self.settings);
-                                            self.last_notes_key.clear();
-                                            self.push_log(format!("已選擇整合包：{}", v.display()), theme::ACCENT_CYAN, false);
-                                            self.refresh_version_labels();
-                                        }
-                                        None => {
-                                            self.error_popup = Some(
-                                                "此資料夾內找不到 mods/ 或 options.txt，請選擇整合包外層、.minecraft 或版本資料夾。".to_string(),
-                                            );
-                                        }
-                                    }
+                                    self.select_version_dir(&folder);
                                 }
+                            }
+                            let open_btn = egui::Button::new(RichText::new("開啟資料夾").size(12.0))
+                                .min_size(Vec2::new(86.0, 30.0));
+                            if ui.add_enabled(self.version_dir.is_some(), open_btn).clicked() {
+                                if let Some(ref d) = self.version_dir {
+                                    Self::open_folder_in_explorer(d);
+                                }
+                            }
+                            let refresh_btn = egui::Button::new(RichText::new("重新檢查").size(12.0))
+                                .min_size(Vec2::new(78.0, 30.0));
+                            if ui.add_enabled(!self.is_busy, refresh_btn).clicked() {
+                                self.spawn_check_version(ctx.clone(), true);
                             }
                         });
                     });
@@ -1051,7 +1214,7 @@ impl eframe::App for UpdaterApp {
                             self.show_self_update_before_action = true;
                             self.show_self_update_modal = true;
                         } else {
-                            self.spawn_update_pipeline(ctx.clone(), false);
+                            self.run_primary_action(ctx.clone());
                         }
                     }
 
@@ -1129,7 +1292,7 @@ impl eframe::App for UpdaterApp {
                         }
                         if self.show_self_update_before_action && ui.button("略過並繼續").clicked() {
                             self.show_self_update_modal = false;
-                            self.spawn_update_pipeline(ctx.clone(), false);
+                            self.run_primary_action(ctx.clone());
                         }
                         if ui.button("取消").clicked() {
                             self.show_self_update_modal = false;
@@ -1166,6 +1329,32 @@ impl eframe::App for UpdaterApp {
                         self.info_popup = None;
                     }
                 });
+        }
+
+        if is_hovering_file && !self.is_busy {
+            let screen = ctx.content_rect();
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("drop_overlay"),
+            ));
+            painter.rect_filled(
+                screen,
+                0.0,
+                Color32::from_rgba_unmultiplied(46, 16, 101, 200),
+            );
+            painter.rect_stroke(
+                screen.shrink(14.0),
+                CornerRadius::same(14),
+                Stroke::new(2.5_f32, theme::ACCENT_PURPLE),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                screen.center(),
+                egui::Align2::CENTER_CENTER,
+                "放開即可指定整合包資料夾",
+                egui::FontId::proportional(24.0),
+                Color32::WHITE,
+            );
         }
 
         self.handle_screenshot(ctx);
@@ -1339,8 +1528,8 @@ fn main() -> eframe::Result<()> {
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("方可夢啟動更新器")
-        .with_inner_size([760.0, 600.0])
-        .with_min_inner_size([700.0, 540.0])
+        .with_inner_size([790.0, 610.0])
+        .with_min_inner_size([720.0, 540.0])
         .with_resizable(true);
     if let Some(icon) = theme::load_window_icon(ICON_ICO) {
         viewport = viewport.with_icon(icon);
@@ -1353,9 +1542,22 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    eframe::run_native(
+    if let Err(e) = eframe::run_native(
         "方可夢啟動更新器",
         options,
         Box::new(move |cc| Ok(Box::new(UpdaterApp::new(cc, updated_from, preview_out)))),
-    )
+    ) {
+        let log_path = std::env::temp_dir().join("cobblemon-updater-startup-error.log");
+        let msg = format!(
+            "方可夢啟動更新器 v{APP_VERSION} 啟動失敗：\n{e}\n\n提示：若為顯示卡驅動或遠端桌面相容問題，請改用指令列加上 --software 參數啟動。"
+        );
+        let _ = std::fs::write(&log_path, &msg);
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("方可夢啟動更新器 — 啟動失敗")
+            .set_description(&format!("{msg}\n\n錯誤紀錄：{}\n", log_path.display()))
+            .show();
+        return Err(e);
+    }
+    Ok(())
 }

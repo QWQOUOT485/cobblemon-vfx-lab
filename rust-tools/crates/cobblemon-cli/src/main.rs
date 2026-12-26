@@ -2,6 +2,7 @@ mod publish;
 
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
+use cobblemon_core::classify::classify_file_for_sync;
 use cobblemon_core::net::{fetch_diff_summary_json, fetch_manifest_json, head_check};
 use cobblemon_core::path_safety::format_bytes;
 use cobblemon_core::schema::{DiffSummary, Manifest};
@@ -12,8 +13,8 @@ use cobblemon_core::sync_server::{
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-const CLI_VERSION: &str = "1.1.0";
-const USER_AGENT: &str = "CobblemonCli/1.1.0";
+const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
+const USER_AGENT: &str = concat!("CobblemonCli/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Parser)]
 #[command(
@@ -60,6 +61,8 @@ enum Commands {
     /// 互動式單檔／多檔快推（雙端或客戶端）
     QuickPush {
         files: Vec<String>,
+        #[arg(long = "delete")]
+        deletes: Vec<String>,
         #[arg(long)]
         tag: Option<String>,
         #[arg(long)]
@@ -116,6 +119,85 @@ fn prompt_line(prompt: &str) -> String {
     s.trim().to_string()
 }
 
+/// Parses multi-path user input from paste or Windows drag-and-drop:
+/// - Single existing file path (even with spaces and no quotes) -> kept intact
+/// - Semicolon-separated list (`a;b;c`) -> split on `;`
+/// - Space-separated list with optional quotes (`"C:\a b\x.jar" D:\y.jar`) -> tokenized respecting quotes
+/// - Supports `rel/path=local/path` specs in both semicolon and quote-delimited forms
+fn parse_multi_path_input(input: &str) -> Vec<String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.contains(';') {
+        return trimmed
+            .split(';')
+            .map(|s| s.trim().trim_matches('"').to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+    let unquoted = trimmed.trim_matches('"');
+    if !trimmed.contains('"') && Path::new(unquoted).is_file() {
+        return vec![unquoted.to_string()];
+    }
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    for ch in trimmed.chars() {
+        match ch {
+            '"' => {
+                in_quotes = !in_quotes;
+            }
+            c if c.is_whitespace() && !in_quotes => {
+                let s = cur.trim().to_string();
+                if !s.is_empty() {
+                    out.push(s);
+                }
+                cur.clear();
+            }
+            c => cur.push(c),
+        }
+    }
+    let last = cur.trim().to_string();
+    if !last.is_empty() {
+        out.push(last);
+    }
+    // Fallback: only for unquoted input, if splitting produced pieces that don't exist, keep it as a single spec
+    if !trimmed.contains('"')
+        && out.len() > 1
+        && out.iter().all(|p| !p.contains('=') && !Path::new(p).exists())
+    {
+        return vec![unquoted.to_string()];
+    }
+    out
+}
+
+#[cfg(windows)]
+fn pick_files_windows(title: &str) -> Vec<String> {
+    rfd::FileDialog::new()
+        .set_title(title)
+        .pick_files()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn pick_files_windows(_title: &str) -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(windows)]
+fn pick_folder_windows(title: &str) -> Option<PathBuf> {
+    rfd::FileDialog::new().set_title(title).pick_folder()
+}
+
+#[cfg(not(windows))]
+fn pick_folder_windows(_title: &str) -> Option<PathBuf> {
+    None
+}
+
 fn suggest_next_tag(current_tag: Option<&str>) -> String {
     if let Some(tag) = current_tag {
         if let Some(dot) = tag.rfind('.') {
@@ -125,7 +207,51 @@ fn suggest_next_tag(current_tag: Option<&str>) -> String {
         }
         return format!("{tag}.1");
     }
-    "v6.1FIX.6".to_string()
+    "v6.1FIX.7".to_string()
+}
+
+fn print_quick_push_preview(
+    files: &[String],
+    deletes: &[String],
+    products_root: &Path,
+    server_only: bool,
+) {
+    println!("\n--- 發佈內容預覽 ---");
+    for spec in files {
+        match publish::preview_overlay_mapping(spec, products_root) {
+            Ok((rel, local_path, _)) => {
+                let sz_txt = std::fs::metadata(&local_path)
+                    .map(|m| format_bytes(m.len()))
+                    .unwrap_or_else(|_| "?".to_string());
+                if server_only {
+                    println!("  + [僅伺服端 / patch-server] {rel} ({sz_txt})");
+                } else {
+                    let cls = classify_file_for_sync(&rel, "modified", Some(&local_path));
+                    let target_tag = match cls.scope.as_str() {
+                        "client-only" => "僅玩家 / patch-client",
+                        "server-only" => "僅伺服端 / patch-server",
+                        "server-protected" => "受保護（伺服端略過）",
+                        _ => "雙端 / patch-client + patch-server",
+                    };
+                    println!("  + [{target_tag}] {rel} ({sz_txt})");
+                }
+            }
+            Err(e) => {
+                println!("  ! [路徑警告] {spec} -> {e}");
+            }
+        }
+    }
+    for d in deletes {
+        if server_only {
+            println!("  - [僅伺服端刪除] {d}");
+        } else {
+            println!("  - [刪除] {d}");
+        }
+    }
+    if server_only {
+        println!("  （純伺服端更新：玩家端免下載，0 MB）");
+    }
+    println!("--------------------");
 }
 
 fn detect_workspace_root(explicit: Option<&Path>) -> Result<PathBuf> {
@@ -154,14 +280,14 @@ fn main() -> Result<()> {
 
     match cli.command {
         Commands::Publish {
-            source_dir,
+            mut source_dir,
             overlay_files,
             delete_rel_paths,
             server_only_files,
             server_only_delete_rel_paths,
-            tag,
-            version_name,
-            notes,
+            mut tag,
+            mut version_name,
+            mut notes,
             base_tag,
             repo,
             out_dir,
@@ -169,6 +295,62 @@ fn main() -> Result<()> {
             dry_run,
         } => {
             let ws = detect_workspace_root(workspace_root.as_deref())?;
+            let is_overlay = !overlay_files.is_empty()
+                || !delete_rel_paths.is_empty()
+                || !server_only_files.is_empty()
+                || !server_only_delete_rel_paths.is_empty();
+
+            if !is_overlay && source_dir.is_none() {
+                println!("=== 方可夢整合包 — 完整版本差異比對發佈（Rust CLI v{CLI_VERSION}） ===");
+                if let Some(picked) = pick_folder_windows("請選擇新版整合包資料夾（外層、.minecraft 或版本目錄）") {
+                    println!("已選擇資料夾：{}", picked.display());
+                    source_dir = Some(picked);
+                } else {
+                    let inp = prompt_line("請拖曳或輸入新版整合包資料夾路徑（直接 Enter 取消）：");
+                    if inp.is_empty() {
+                        println!("已取消發佈。");
+                        return Ok(());
+                    }
+                    source_dir = Some(PathBuf::from(inp.trim_matches('"')));
+                }
+
+                if tag.is_none() {
+                    let latest_tag = publish::fetch_latest_github_tag(&repo);
+                    let default_tag = suggest_next_tag(latest_tag.as_deref());
+                    let t = prompt_line(&format!("輸入版本標籤 [預設 {default_tag}]："));
+                    tag = Some(if t.is_empty() { default_tag } else { t });
+                }
+                if version_name.is_none() {
+                    let vn = prompt_line("輸入顯示名稱（直接 Enter 自動產生）：");
+                    if !vn.is_empty() {
+                        version_name = Some(vn);
+                    }
+                }
+                if notes.is_none() {
+                    let n = prompt_line("輸入更新說明（直接 Enter 自動產生）：");
+                    if !n.is_empty() {
+                        notes = Some(n);
+                    }
+                }
+                if !dry_run {
+                    let show_tag = tag.as_deref().unwrap_or("");
+                    let show_dir = source_dir
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default();
+                    println!("\n--- 發佈摘要 ---");
+                    println!("  來源資料夾：{show_dir}");
+                    println!("  目標標籤：{show_tag}");
+                    println!("  倉庫：{repo}");
+                    println!("----------------");
+                    let confirm = prompt_line(&format!("確定發佈 {show_tag} 到 GitHub？(y/N)："));
+                    if !confirm.eq_ignore_ascii_case("y") && !confirm.eq_ignore_ascii_case("yes") {
+                        println!("已取消發佈。");
+                        return Ok(());
+                    }
+                }
+            }
+
             let opts = publish::PublishOptions {
                 source_dir,
                 overlay_files,
@@ -189,22 +371,33 @@ fn main() -> Result<()> {
 
         Commands::QuickPush {
             mut files,
+            mut deletes,
             tag,
             notes,
             dry_run,
         } => {
             let ws = detect_workspace_root(None)?;
-            if files.is_empty() {
-                println!("=== 方可夢整合包 — 單檔／多檔快推（Rust CLI） ===");
-                let inp = prompt_line("請拖曳或輸入要快推的檔案路徑（多個請用分號 ; 分隔）：");
-                if inp.is_empty() {
-                    bail!("未指定任何檔案，已取消。");
+            let products_root = ws.join("05_成品區");
+            if files.is_empty() && deletes.is_empty() {
+                println!("=== 方可夢整合包 — 單檔／多檔快推（Rust CLI v{CLI_VERSION}） ===");
+                let inp = if cfg!(windows) {
+                    prompt_line("直接按 Enter 開啟檔案選擇視窗（可多選），或貼上／拖曳路徑：")
+                } else {
+                    prompt_line("請拖曳或輸入要快推的檔案路徑（多個可用空白或分號 ; 分隔）：")
+                };
+                if inp.is_empty() && cfg!(windows) {
+                    files = pick_files_windows("選擇要快推的檔案（可多選，雙端自動分流）");
+                } else if !inp.is_empty() {
+                    files = parse_multi_path_input(&inp);
                 }
-                files = inp
-                    .split(';')
-                    .map(|s| s.trim().trim_matches('"').to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect();
+                let del_inp = prompt_line("要刪除的相對路徑（例如 mods/old.jar，直接 Enter 跳過）：");
+                if !del_inp.is_empty() {
+                    deletes = parse_multi_path_input(&del_inp);
+                }
+                if files.is_empty() && deletes.is_empty() {
+                    println!("未指定任何新增或刪除項目，已取消。");
+                    return Ok(());
+                }
             }
             let latest_tag = publish::fetch_latest_github_tag(cobblemon_core::REPO_SLUG);
             let default_tag = suggest_next_tag(latest_tag.as_deref());
@@ -217,6 +410,7 @@ fn main() -> Result<()> {
                 if n.is_empty() { None } else { Some(n) }
             });
             if !dry_run {
+                print_quick_push_preview(&files, &deletes, &products_root, false);
                 let confirm = prompt_line(&format!("確定發佈 {final_tag} 到 GitHub？(y/N)："));
                 if !confirm.eq_ignore_ascii_case("y") && !confirm.eq_ignore_ascii_case("yes") {
                     println!("已取消發佈。");
@@ -226,7 +420,7 @@ fn main() -> Result<()> {
             publish::run_publish(publish::PublishOptions {
                 source_dir: None,
                 overlay_files: files,
-                delete_rel_paths: vec![],
+                delete_rel_paths: deletes,
                 server_only_files: vec![],
                 server_only_delete_rel_paths: vec![],
                 tag: Some(final_tag),
@@ -248,26 +442,26 @@ fn main() -> Result<()> {
             dry_run,
         } => {
             let ws = detect_workspace_root(None)?;
+            let products_root = ws.join("05_成品區");
             if files.is_empty() && deletes.is_empty() {
                 println!("=== 方可夢整合包 — 純伺服端快推（玩家免下載，0 MB） ===");
-                let inp = prompt_line("請拖曳或輸入要推送至伺服器的檔案路徑（直接 Enter 跳過新增／更新）：");
-                if !inp.is_empty() {
-                    files = inp
-                        .split(';')
-                        .map(|s| s.trim().trim_matches('"').to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect();
+                let inp = if cfg!(windows) {
+                    prompt_line("直接按 Enter 開啟檔案選擇視窗（可多選），或貼上／拖曳路徑（輸入 - 跳過新增）：")
+                } else {
+                    prompt_line("請拖曳或輸入要推送至伺服器的檔案路徑（直接 Enter 跳過新增／更新）：")
+                };
+                if inp.is_empty() && cfg!(windows) {
+                    files = pick_files_windows("選擇要快推的純伺服端檔案（可多選，玩家免下載）");
+                } else if !inp.is_empty() && inp != "-" {
+                    files = parse_multi_path_input(&inp);
                 }
-                let del_inp = prompt_line("請輸入要從伺服器刪除的相對路徑（例如 mods/old.jar，直接 Enter 跳過）：");
+                let del_inp = prompt_line("要從伺服器刪除的相對路徑（例如 mods/old.jar，直接 Enter 跳過）：");
                 if !del_inp.is_empty() {
-                    deletes = del_inp
-                        .split(';')
-                        .map(|s| s.trim().trim_matches('"').to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect();
+                    deletes = parse_multi_path_input(&del_inp);
                 }
                 if files.is_empty() && deletes.is_empty() {
-                    bail!("未指定任何新增或刪除項目，已取消。");
+                    println!("未指定任何新增或刪除項目，已取消。");
+                    return Ok(());
                 }
             }
             let latest_tag = publish::fetch_latest_github_tag(cobblemon_core::REPO_SLUG);
@@ -281,6 +475,7 @@ fn main() -> Result<()> {
                 if n.is_empty() { None } else { Some(n) }
             });
             if !dry_run {
+                print_quick_push_preview(&files, &deletes, &products_root, true);
                 let confirm = prompt_line(&format!("確定發佈純伺服端補丁 {final_tag} 到 GitHub？(y/N)："));
                 if !confirm.eq_ignore_ascii_case("y") && !confirm.eq_ignore_ascii_case("yes") {
                     println!("已取消發佈。");
@@ -460,4 +655,41 @@ fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_multi_path_input;
+
+    #[test]
+    fn parse_empty_and_semicolon() {
+        assert!(parse_multi_path_input("   ").is_empty());
+        assert_eq!(
+            parse_multi_path_input(r#" "C:\a b\1.jar" ; C:\2.jar ; mods/a.jar=C:\x.jar "#),
+            vec![r"C:\a b\1.jar", r"C:\2.jar", r"mods/a.jar=C:\x.jar"]
+        );
+    }
+
+    #[test]
+    fn parse_space_and_quote_drag_drop() {
+        assert_eq!(
+            parse_multi_path_input(r#""C:\My Folder\mod a.jar" "D:\b\mod b.jar""#),
+            vec![r"C:\My Folder\mod a.jar", r"D:\b\mod b.jar"]
+        );
+        assert_eq!(
+            parse_multi_path_input(r#"mods/a.jar="C:\My Folder\mod a.jar" mods/b.jar=D:\b.jar"#),
+            vec![r"mods/a.jar=C:\My Folder\mod a.jar", r"mods/b.jar=D:\b.jar"]
+        );
+    }
+
+    #[test]
+    fn parse_single_unquoted_path_with_spaces_if_exists() {
+        let tmp_dir = std::env::temp_dir().join(format!("cobblemon cli test {}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let f = tmp_dir.join("mod with spaces.jar");
+        let _ = std::fs::write(&f, b"test");
+        let s = f.to_string_lossy().to_string();
+        assert_eq!(parse_multi_path_input(&s), vec![s]);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
 }
