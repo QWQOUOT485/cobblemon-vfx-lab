@@ -7,7 +7,7 @@
 
 ## 0. 一鍵工具（推薦人類管理員使用）
 
-除了交給 AI 手動執行外，現在也可以直接下載或複製 **`CobblemonServerUpdater.exe`**（中文檔名：`方可夢伺服器更新器.exe`，v1.0.0，裂空座圖示與封面）：
+除了交給 AI 手動執行外，現在也可以直接下載或複製 **`CobblemonServerUpdater.exe`**（中文檔名：`方可夢伺服器更新器.exe`，v1.1.0，裂空座圖示與封面）：
 - 固定下載網址：`https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest/download/CobblemonServerUpdater.exe`
 - **開啟不會自動下載，也不會自動啟動伺服器**（請在同步完成後至 GSM 面板開服）。
 - **嚴格不覆蓋既有設定**：硬性保護 `server.properties`、`world/`、`ops.json`、`whitelist.json`、`banned-*.json`、`eula.txt`、`config/ftbessentials.snbt`、`defaultconfigs/ftbessentials-server.snbt`、`logs/`、`crash-reports/`、`backups/`、`*.bat`/`*.sh`、`server.jar`、`fabric-server-*.jar`、`showdown/`、自加模組，以及選用的 `server_updater_keep.txt`（可寫入欲鎖定的客製修補 `.jar`）；且預設勾選 **`保護既有設定檔 (config/)`**，永不覆蓋或刪除任何既有 `config/` 或 `defaultconfigs/` 檔案。
@@ -19,11 +19,8 @@
 
 - **公開倉庫**：`QWQOUOT485/lets-go-cobblemon-tech`
 - **固定下載端點（請在 URL 後方加 `?t=<隨機數字或時間戳>` 避開 CDN 快取）**：
-  - `https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest/download/server-sync.md`（人類與 AI 可讀的最新差異清單）
-  - `https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest/download/diff-summary.json`（機器可讀 JSON，schemaVersion 2，含逐檔 SHA-256、類別、範圍與來源補丁檔名）
-  - `https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest/download/manifest.json`（版本資訊與完整補丁鏈）
-  - `https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest/download/file-index.json`（最新版完整基準 SHA-256 索引，用於查漏補缺）
-  - `https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest/download/SERVER_AI_README.md`（本文件雲端副本）
+  - `https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest/download/metadata.zip`（**封裝中繼包**，內含 `manifest.json`、`diff-summary.json`、`file-index.json`、`server-sync.md`）
+  - `https://raw.githubusercontent.com/QWQOUOT485/lets-go-cobblemon-tech/main/docs/SERVER_AI_README.md`（本文件雲端副本）
 
 ---
 
@@ -187,10 +184,13 @@ function Get-SafeServerPath([string]$root, [string]$rel) {
     return $fullDest
 }
 
-# 1. 下載 diff-summary.json（加時間戳防 CDN 快取）
-$diffUrl = "https://github.com/$Repo/releases/latest/download/diff-summary.json?t=" + [DateTime]::UtcNow.Ticks
-$diffPath = Join-Path $WorkDir "diff-summary.json"
-Invoke-WebRequest -Uri $diffUrl -OutFile $diffPath -UseBasicParsing
+# 1. 下載 metadata.zip 並讀取 diff-summary.json（加時間戳防 CDN 快取）
+$metaUrl = "https://github.com/$Repo/releases/latest/download/metadata.zip?t=" + [DateTime]::UtcNow.Ticks
+$metaZip = Join-Path $WorkDir "metadata.zip"
+$metaDir = Join-Path $WorkDir "meta"
+Invoke-WebRequest -Uri $metaUrl -OutFile $metaZip -UseBasicParsing
+[System.IO.Compression.ZipFile]::ExtractToDirectory($metaZip, $metaDir)
+$diffPath = Join-Path $metaDir "diff-summary.json"
 $diff = $js.DeserializeObject([System.IO.File]::ReadAllText($diffPath, [System.Text.Encoding]::UTF8))
 
 # 2. 建立 patch 名稱 -> metadata 對照表（相容單包 patch 與多包 patches）
