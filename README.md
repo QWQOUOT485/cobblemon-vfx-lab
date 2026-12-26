@@ -19,9 +19,14 @@
 
 ---
 
-## 2. 給伺服器電腦的 AI：自動同步指令
+## 2. 給伺服器電腦：一鍵更新器或 AI 自動同步
 
-把以下這一句直接交給運行伺服器的電腦上的 AI 即可：
+**方式 A（推薦管理員直接使用）：** 前往 **[Releases 最新版本](https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest)** 下載 **`CobblemonServerUpdater.exe`**（v1.0.0，裂空座圖示與封面）：
+- 選擇伺服器根目錄（含 `server.properties`、`mods/`），先預覽實際差異（不自動下載、不自動開服）。
+- 預設勾選 **`保護既有設定檔 (config/)`**，硬性保護世界、權限名單、`server.properties`、FTB 設定、`showdown/`、既有 `config/`/`defaultconfigs/`、自加模組與 `server_updater_keep.txt`。
+- 同步前自動備份、驗證 SHA-256，支援「還原上次備份」與安全自更新；完成後至 GSM 面板開服即可。
+
+**方式 B（交給伺服器電腦的 AI 自動同步）：** 把以下這一句直接交給運行伺服器的電腦上的 AI 即可：
 
 ```text
 請下載並嚴格依照這份文件同步伺服器：
@@ -41,7 +46,8 @@ https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest/download/SE
 
 | 檔案 | 用途 |
 | --- | --- |
-| `CobblemonUpdater.exe` | 玩家端增量補丁更新器（內建 SHA-256 驗證與安全自更新／回滾） |
+| `CobblemonUpdater.exe` | 玩家端增量補丁更新器（v2.2.2，超夢圖示與封面，內建 SHA-256 驗證與安全自更新／回滾） |
+| `CobblemonServerUpdater.exe` | 伺服端增量同步器（v1.0.0，裂空座圖示與封面，硬性保護所有既有設定／世界與安全自更新／回滾） |
 | `patch-v6.1-to-v6.1FIX.1.zip` | 單一整合差異補丁（`v6.1` → `v6.1FIX.1`） |
 | `manifest.json` | 啟動器讀取的版本、補丁與更新日誌 |
 | `file-index.json` | 最新版完整檔案 SHA-256 基準索引 |
