@@ -76,3 +76,9 @@ pub fn find_patch_chain_with_fallback<'a>(
     }
     None
 }
+
+/// Returns true if any hop in `chain` has a downloadable client patch or file deletions.
+/// Pure server-only hops (`size == 0` and empty `delete_files`) can be silently skipped by players.
+pub fn chain_has_client_changes(chain: &[&PatchInfo]) -> bool {
+    chain.iter().any(|p| p.size > 0 || !p.delete_files.is_empty())
+}

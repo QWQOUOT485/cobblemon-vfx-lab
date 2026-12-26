@@ -30,8 +30,8 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-const APP_VERSION: &str = "2.0.1";
-const USER_AGENT: &str = "CobblemonServerUpdater/2.0.1";
+const APP_VERSION: &str = "2.0.2";
+const USER_AGENT: &str = "CobblemonServerUpdater/2.0.2";
 const LOG_FILE_NAME: &str = "cobblemon-server-self-update.log";
 const COVER_JPG: &[u8] = include_bytes!("../../../assets/rayquaza_server_cover.jpg");
 const ICON_ICO: &[u8] = include_bytes!("../../../assets/rayquaza_server_icon.ico");
@@ -568,7 +568,23 @@ impl ServerUpdaterApp {
                             self.pill_fg = theme::ACCENT_EMERALD_SOFT;
                             self.progress_permille = 1000;
                             self.speed_text = "100%".to_string();
-                            self.status_text = format!("伺服器已是最新狀態 ({})，已保護 {} 檔。", manifest.tag, pl.protected_skipped.len());
+                            let local_tag = self
+                                .server_dir
+                                .as_ref()
+                                .map(|sd| load_server_sync_state(sd).tag)
+                                .unwrap_or_default();
+                            if !local_tag.eq_ignore_ascii_case(&manifest.tag) && pl.client_only_skipped_count > 0 {
+                                self.status_text = format!(
+                                    "伺服器已是最新狀態（{} 僅含客戶端變更，免停服同步）",
+                                    manifest.tag
+                                );
+                            } else {
+                                self.status_text = format!(
+                                    "伺服器已是最新狀態 ({})，已保護 {} 檔。",
+                                    manifest.tag,
+                                    pl.protected_skipped.len()
+                                );
+                            }
                             self.push_log(
                                 format!("伺服器已是最新 ({})！權威伺服端模組清單：{srv_cnt} 個。", manifest.tag),
                                 theme::ACCENT_EMERALD_SOFT,

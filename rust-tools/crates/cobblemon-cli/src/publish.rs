@@ -222,29 +222,45 @@ fn build_server_sync_markdown(
     from_tag: &str,
     to_tag: &str,
     ver_name: &str,
-    patch_file_name: &str,
-    patch_url: &str,
-    patch_sha256: &str,
-    patch_size: u64,
+    server_patch_name: &str,
+    server_patch_url: &str,
+    server_patch_sha256: &str,
+    server_patch_size: u64,
+    client_patch_name: &str,
+    client_patch_size: u64,
     release_notes: &str,
     apply_items: &[SyncActionItem],
     delete_items: &[SyncActionItem],
     protected_skipped: &[SyncActionItem],
     client_only_items: &[SyncActionItem],
 ) -> String {
-    let size_mb = if patch_size > 0 {
-        patch_size as f64 / (1024.0 * 1024.0)
+    let srv_mb = if server_patch_size > 0 {
+        server_patch_size as f64 / (1024.0 * 1024.0)
+    } else {
+        0.0
+    };
+    let cli_mb = if client_patch_size > 0 {
+        client_patch_size as f64 / (1024.0 * 1024.0)
     } else {
         0.0
     };
     let mut sb = String::new();
     sb.push_str(&format!("# 伺服器同步清單：{ver_name} ({to_tag})\n\n"));
-    sb.push_str("> 本文件由 `cobblemon-cli`（Rust）自動產生，供**另一台電腦上的 AI／管理員**精準更新伺服器使用。\n");
+    sb.push_str("> 本文件由 `cobblemon-cli`（Rust v1.1.0，雙包自動拆分模式）自動產生，供**另一台電腦上的 AI／管理員**精準更新伺服器使用。\n");
     sb.push_str("> 請注意：本整合包啟用了 `global_packs.toml` 將 `resourcepacks/` 列為全域資料包來源，因此**雙用資源包（含 `data/`）與 `config/`、`global_packs/` 都可能影響伺服端邏輯**，只更新 `mods/` 不算更新完成！\n\n");
     sb.push_str(&format!("- **版本變更**：`{from_tag}` → `{to_tag}`\n"));
-    sb.push_str(&format!("- **補丁壓縮包**：`{patch_file_name}`（{size_mb:.2} MB）\n"));
-    sb.push_str(&format!("- **下載網址**：{patch_url}\n"));
-    sb.push_str(&format!("- **SHA-256**：`{patch_sha256}`\n"));
+    if server_patch_size > 0 {
+        sb.push_str(&format!("- **伺服端專屬補丁包**：`{server_patch_name}`（{srv_mb:.2} MB，不含純客戶端光影／貼圖）\n"));
+        sb.push_str(&format!("- **下載網址**：{server_patch_url}\n"));
+        sb.push_str(&format!("- **SHA-256**：`{server_patch_sha256}`\n"));
+    } else {
+        sb.push_str("- **伺服端專屬補丁包**：（本版本無須下載任何伺服端新檔）\n");
+    }
+    if client_patch_size > 0 {
+        sb.push_str(&format!("- **玩家端專屬補丁包**：`{client_patch_name}`（{cli_mb:.2} MB，伺服器無須下載）\n"));
+    } else {
+        sb.push_str("- **玩家端專屬補丁包**：（純伺服端更新，玩家 0 MB 免下載）\n");
+    }
     sb.push_str("- **機器可讀檔**：`diff-summary.json`（同 Release 附件）\n\n");
 
     if !release_notes.trim().is_empty() {
@@ -543,35 +559,18 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
     };
 
     let base_url = release_download_base_url(&tag);
-    let patch_name = format!("patch-{prev_tag}-to-{tag}.zip");
-    let patch_zip = final_out_dir.join(&patch_name);
+    let client_patch_name = format!("patch-client-{prev_tag}-to-{tag}.zip");
+    let server_patch_name = format!("patch-server-{prev_tag}-to-{tag}.zip");
     let mut files_to_upload: Vec<PathBuf> = Vec::new();
 
-    let (p_size, p_hash) = if !changed_files.is_empty() {
-        let sz = build_patch_zip(&effective_src_dir, &changed_files, &patch_zip)?;
-        let sha = compute_sha256(&patch_zip)?;
-        files_to_upload.push(patch_zip.clone());
-        (sz, sha)
-    } else {
-        (0, String::new())
-    };
+    // Classify server vs client actions FIRST so we can build cleanly split ZIPs!
+    let mut client_zip_files: Vec<String> = Vec::new();
+    let mut client_delete_files: Vec<String> = Vec::new();
+    let mut server_zip_files: Vec<String> = Vec::new();
+    let mut server_zip_seen: HashSet<String> = HashSet::new();
+    let srv_root = stage_root.join("server_patch_root");
+    std::fs::create_dir_all(&srv_root)?;
 
-    let mut patches: Vec<PatchInfo> = prev_manifest
-        .as_ref()
-        .map(|m| m.patches.clone())
-        .unwrap_or_default();
-    patches.push(PatchInfo {
-        from_tag: prev_tag.clone(),
-        to_tag: tag.clone(),
-        file_name: patch_name.clone(),
-        url: if p_size > 0 { format!("{base_url}/{patch_name}") } else { String::new() },
-        sha256: p_hash.clone(),
-        size: p_size,
-        release_notes: release_notes.clone(),
-        delete_files: deleted.clone(),
-    });
-
-    // Classify server vs client actions
     let mut server_apply: Vec<SyncActionItem> = Vec::new();
     let mut server_delete: Vec<SyncActionItem> = Vec::new();
     let mut server_protected: Vec<SyncActionItem> = Vec::new();
@@ -583,8 +582,21 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
             let full = effective_src_dir.join(k);
             let cls = classify_file_for_sync(k, change, Some(&full));
             let entry = &file_index[k];
+            if cls.scope != "server-only" {
+                client_zip_files.push(k.clone());
+            }
+            if cls.scope == "both" || cls.scope == "server-only" {
+                let dst = srv_root.join(k);
+                if let Some(p) = dst.parent() {
+                    std::fs::create_dir_all(p)?;
+                }
+                std::fs::copy(&full, &dst)?;
+                if server_zip_seen.insert(k.to_lowercase()) {
+                    server_zip_files.push(k.clone());
+                }
+            }
             let rec = SyncActionItem {
-                source_patch: patch_name.clone(),
+                source_patch: server_patch_name.clone(),
                 path: k.clone(),
                 change: change.to_string(),
                 category: cls.category,
@@ -600,10 +612,14 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
             }
         }
     }
+
     for k in &deleted {
         let cls = classify_file_for_sync(k, "deleted", None);
+        if cls.scope != "server-only" {
+            client_delete_files.push(k.clone());
+        }
         let rec = SyncActionItem {
-            source_patch: patch_name.clone(),
+            source_patch: server_patch_name.clone(),
             path: k.clone(),
             change: "deleted".to_string(),
             category: cls.category,
@@ -619,71 +635,118 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
         }
     }
 
-    let primary_meta = DiffPatchMeta {
-        from_tag: prev_tag.clone(),
-        to_tag: tag.clone(),
-        file_name: patch_name.clone(),
-        url: if p_size > 0 { format!("{base_url}/{patch_name}") } else { String::new() },
-        sha256: p_hash.clone(),
-        size: p_size,
-    };
-    if p_size > 0 {
-        all_patch_metas.push(primary_meta.clone());
+    // Add explicit --server-only files ONLY into server_patch_root (0 MB for players!)
+    for spec in &opts.server_only_files {
+        let (rel, local_path, _) = resolve_overlay_mapping(spec, &products_root)?;
+        let dst = srv_root.join(&rel);
+        if let Some(p) = dst.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        std::fs::copy(&local_path, &dst)?;
+        let sz = std::fs::metadata(&dst)?.len();
+        let sha = compute_sha256(&dst)?;
+        if server_zip_seen.insert(rel.to_lowercase()) {
+            server_zip_files.push(rel.clone());
+        }
+        server_apply.push(SyncActionItem {
+            source_patch: server_patch_name.clone(),
+            path: rel.clone(),
+            change: "server-only".to_string(),
+            category: get_diff_group(&rel).to_string(),
+            scope: "server-only".to_string(),
+            reason: "純伺服端檔案（玩家免下載）".to_string(),
+            sha256: sha,
+            size: sz,
+        });
+        *group_stats.entry(get_diff_group(&rel).to_string()).or_insert(0) += 1;
+        println!("  + [Server-Only] {rel} ({:.2} MB)", sz as f64 / (1024.0 * 1024.0));
     }
 
-    // Optional server-only patch (0 MB client download!)
-    let srv_patch_name = format!("patch-server-{prev_tag}-to-{tag}.zip");
-    if !opts.server_only_files.is_empty() {
-        let srv_root = stage_root.join("server_only_root");
-        std::fs::create_dir_all(&srv_root)?;
-        let mut srv_rels = Vec::new();
-        for spec in &opts.server_only_files {
-            let (rel, local_path, _) = resolve_overlay_mapping(spec, &products_root)?;
-            let dst = srv_root.join(&rel);
-            if let Some(p) = dst.parent() {
-                std::fs::create_dir_all(p)?;
-            }
-            std::fs::copy(&local_path, &dst)?;
-            let sz = std::fs::metadata(&dst)?.len();
-            let sha = compute_sha256(&dst)?;
-            srv_rels.push(rel.clone());
-            server_apply.push(SyncActionItem {
-                source_patch: srv_patch_name.clone(),
-                path: rel.clone(),
-                change: "server-only".to_string(),
-                category: get_diff_group(&rel).to_string(),
-                scope: "server-only".to_string(),
-                reason: "純伺服端檔案（玩家免下載）".to_string(),
-                sha256: sha,
-                size: sz,
-            });
-            *group_stats.entry(get_diff_group(&rel).to_string()).or_insert(0) += 1;
-            println!("  + [Server-Only] {rel} ({:.2} MB)", sz as f64 / (1024.0 * 1024.0));
-        }
-        let srv_zip = final_out_dir.join(&srv_patch_name);
-        let sp_size = build_patch_zip(&srv_root, &srv_rels, &srv_zip)?;
-        let sp_sha = compute_sha256(&srv_zip)?;
+    // Build client split patch (only if client has files)
+    let (c_size, c_hash, c_url) = if !client_zip_files.is_empty() {
+        let client_zip = final_out_dir.join(&client_patch_name);
+        let sz = build_patch_zip(&effective_src_dir, &client_zip_files, &client_zip)?;
+        let sha = compute_sha256(&client_zip)?;
+        let url = format!("{base_url}/{client_patch_name}");
+        files_to_upload.push(client_zip);
+        all_patch_metas.push(DiffPatchMeta {
+            from_tag: prev_tag.clone(),
+            to_tag: tag.clone(),
+            file_name: client_patch_name.clone(),
+            url: url.clone(),
+            sha256: sha.clone(),
+            size: sz,
+        });
+        println!("  [Client Patch] {client_patch_name} ({} 檔, {:.2} MB)", client_zip_files.len(), sz as f64 / (1024.0 * 1024.0));
+        (sz, sha, url)
+    } else {
+        println!("  [Client Patch] 無客戶端檔案變更，略過打包（玩家免下載）");
+        (0, String::new(), String::new())
+    };
+
+    // Build server split patch (only if server has files)
+    let (s_size, s_hash, s_url) = if !server_zip_files.is_empty() {
+        let srv_zip = final_out_dir.join(&server_patch_name);
+        let sz = build_patch_zip(&srv_root, &server_zip_files, &srv_zip)?;
+        let sha = compute_sha256(&srv_zip)?;
+        let url = format!("{base_url}/{server_patch_name}");
         files_to_upload.push(srv_zip);
         all_patch_metas.push(DiffPatchMeta {
             from_tag: prev_tag.clone(),
             to_tag: tag.clone(),
-            file_name: srv_patch_name.clone(),
-            url: format!("{base_url}/{srv_patch_name}"),
-            sha256: sp_sha,
-            size: sp_size,
+            file_name: server_patch_name.clone(),
+            url: url.clone(),
+            sha256: sha.clone(),
+            size: sz,
         });
-    }
+        println!("  [Server Patch] {server_patch_name} ({} 檔, {:.2} MB)", server_zip_files.len(), sz as f64 / (1024.0 * 1024.0));
+        (sz, sha, url)
+    } else {
+        println!("  [Server Patch] 無伺服端檔案變更，略過打包（免停服同步）");
+        (0, String::new(), String::new())
+    };
+
+    let mut patches: Vec<PatchInfo> = prev_manifest
+        .as_ref()
+        .map(|m| m.patches.clone())
+        .unwrap_or_default();
+    patches.push(PatchInfo {
+        from_tag: prev_tag.clone(),
+        to_tag: tag.clone(),
+        file_name: if c_size > 0 { client_patch_name.clone() } else { String::new() },
+        url: c_url.clone(),
+        sha256: c_hash.clone(),
+        size: c_size,
+        release_notes: release_notes.clone(),
+        delete_files: client_delete_files,
+    });
+
+    let primary_meta = if s_size > 0 {
+        DiffPatchMeta {
+            from_tag: prev_tag.clone(),
+            to_tag: tag.clone(),
+            file_name: server_patch_name.clone(),
+            url: s_url.clone(),
+            sha256: s_hash.clone(),
+            size: s_size,
+        }
+    } else {
+        DiffPatchMeta {
+            from_tag: prev_tag.clone(),
+            to_tag: tag.clone(),
+            file_name: if c_size > 0 { client_patch_name.clone() } else { String::new() },
+            url: c_url.clone(),
+            sha256: c_hash.clone(),
+            size: c_size,
+        }
+    };
 
     let mut srv_deletes_norm = Vec::new();
     for sd_raw in &opts.server_only_delete_rel_paths {
         let sd_rel = normalize_safe_rel_path(sd_raw)?;
         srv_deletes_norm.push(sd_rel.clone());
         server_delete.push(SyncActionItem {
-            source_patch: if !opts.server_only_files.is_empty() {
-                srv_patch_name.clone()
-            } else {
-                patch_name.clone()
-            },
+            source_patch: server_patch_name.clone(),
             path: sd_rel.clone(),
             change: "deleted".to_string(),
             category: get_diff_group(&sd_rel).to_string(),
@@ -823,10 +886,12 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
         &prev_tag,
         &tag,
         &version_name,
-        &patch_name,
-        &primary_meta.url,
-        &p_hash,
-        p_size,
+        &server_patch_name,
+        &s_url,
+        &s_hash,
+        s_size,
+        &client_patch_name,
+        c_size,
         &release_notes,
         &server_apply,
         &server_delete,

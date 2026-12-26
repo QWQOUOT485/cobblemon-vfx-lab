@@ -15,30 +15,30 @@
 
 ---
 
-## 1. 給玩家：一鍵更新整合包（Rust v3.0.1）
+## 1. 給玩家：一鍵更新整合包（Rust v3.0.2）
 
 前往 **[Releases 最新版本](https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest)** 下載：
 
-- **`CobblemonUpdater.exe`**（v3.0.1，Rust 原生核心 · 超夢圖示與封面 · 內嵌 open 粉圓可愛圓體）
+- **`CobblemonUpdater.exe`**（v3.0.2，Rust 原生核心 · 超夢圖示與封面 · 內嵌 open 粉圓可愛圓體）
 
 使用方式：
 1. 雙擊打開 `CobblemonUpdater.exe`，點 **「選擇資料夾」** 指定你原本的 **`6.1`** 或 **`6.1FIX`** 整合包資料夾（最外層、`.minecraft` 或版本資料夾皆可）。
 2. 視窗只會**先顯示更新內容與補丁大小，不會自動下載**。
 3. 確認後點擊 **「開始下載更新」**，自動保留所有鍵位、光影／畫質、小地圖路徑點、伺服器列表、單人存檔、**自加模組**與**自勾選資源包**。
 
-> 本倉庫**不存放 4.2 GB 整合包底包**，僅保留增量差異補丁。舊版 C# `v2.3.1` 更新器可直接透過自更新無縫升級至 Rust `v3.0.1`。
+> 本倉庫**不存放 4.2 GB 整合包底包**，僅保留增量差異補丁。舊版 C# `v2.3.1` 更新器可直接透過自更新無縫升級至 Rust `v3.0.2`。
 
 ---
 
-## 2. 給伺服器電腦：一鍵更新器（Rust v2.0.1）或跨平台 CLI／AI 同步
+## 2. 給伺服器電腦：一鍵更新器（Rust v2.0.2）或跨平台 CLI／AI 同步
 
-**方式 A（推薦管理員直接使用）：** 前往 **[Releases 最新版本](https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest)** 下載 **`CobblemonServerUpdater.exe`**（v2.0.1，Rust 原生核心 · 裂空座圖示與封面 · 內嵌 open 粉圓可愛圓體）：
+**方式 A（推薦管理員直接使用）：** 前往 **[Releases 最新版本](https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest)** 下載 **`CobblemonServerUpdater.exe`**（v2.0.2，Rust 原生核心 · 裂空座圖示與封面 · 內嵌 open 粉圓可愛圓體）：
 - 選擇伺服器根目錄（含 `server.properties`、`mods/`），先預覽實際差異（不自動下載、不自動開服）。
 - 預設勾選 **`保護既有設定 (config/)`**，硬性保護世界（支援自訂 `level-name`）、權限名單、`server.properties`、FTB 設定、`showdown/`、既有 `config/`/`defaultconfigs/` 與自加模組。
 - 內建 **`模組鎖定管理`**：以權威 `serverManagedMods`（202 個伺服端模組）精準鎖定官方伺服端模組，已解鎖項目永遠置頂，須連續 **3 次警告確認**（預設取消）才能解鎖寫入 `server_updater_keep.txt`。
 - 同步前自動備份、驗證 SHA-256，支援「還原上次備份」與安全自更新；完成後至 GSM 面板開服即可。
 
-**方式 B（無頭 CLI，Windows／Linux 皆適用）：** 使用 `rust-tools/` 編譯出的 `cobblemon-cli`（v1.0.0），支援 `server-check --json`、`server-sync`、`server-rollback` 與 `verify-manifest`，方便整合至 Linux 伺服器或 GSM 面板。
+**方式 B（無頭 CLI，Windows／Linux 皆適用）：** 使用 `rust-tools/` 編譯出的 `cobblemon-cli`（v1.1.0），支援 `server-check --json`、`server-sync`、`server-rollback` 與 `verify-manifest`，方便整合至 Linux 伺服器或 GSM 面板。
 
 **方式 C（交給伺服器電腦的 AI 自動同步）：** 把以下這一句直接交給運行伺服器的電腦上的 AI 即可：
 
@@ -55,14 +55,14 @@ https://raw.githubusercontent.com/QWQOUOT485/lets-go-cobblemon-tech/main/docs/SE
 
 ## 3. Release 資產結構（極簡 4 檔，無散落 JSON）
 
-目前最新版本 **`v6.1FIX.5`**：
+目前最新版本 **`v6.1FIX.6`**（雙包自動拆分架構）：
 
 | 檔案 | 用途 |
 | --- | --- |
-| `CobblemonUpdater.exe` | 玩家端增量補丁更新器（Rust **v3.0.1**，超夢圖示與封面，內嵌 open 粉圓圓體，內建 SHA-256 驗證與安全自更新／回滾） |
-| `CobblemonServerUpdater.exe` | 伺服端增量同步器（Rust **v2.0.1**，裂空座圖示與封面，內嵌 open 粉圓圓體，支援權威 `serverManagedMods`、官方模組鎖定＋3次確認解鎖） |
+| `CobblemonUpdater.exe` | 玩家端增量補丁更新器（Rust **v3.0.2**，超夢圖示與封面，內嵌 open 粉圓圓體，內建 SHA-256 驗證與安全自更新／回滾） |
+| `CobblemonServerUpdater.exe` | 伺服端增量同步器（Rust **v2.0.2**，裂空座圖示與封面，內嵌 open 粉圓圓體，支援權威 `serverManagedMods`、官方模組鎖定＋3次確認解鎖） |
 | `metadata.zip` | 全部中繼清單打包（內含 `manifest.json`、`diff-summary.json`、`file-index.json`、`server-sync.md`） |
-| `patch-v6.1FIX.4-to-v6.1FIX.5.zip` | 最新差異補丁（移除已整合至招式模組的舊版獨立 `Mega_Eclipse_Wide_Lustre.zip`） |
+| `patch-client-*.zip` / `patch-server-*.zip` | 雙包自動拆分：玩家端僅含 `both` + `client-only`；伺服端僅含 `both` + `server-only`（純伺服端更新時玩家端靜默略過，純客戶端更新時伺服端免停服同步） |
 
 ---
 
@@ -109,9 +109,9 @@ py Wide/build.py "D:\Game\mods\mega_showdown.jar"
 ### ✅ 已完成：非特效工具鏈全面轉 Rust（`rust-tools/`）
 
 - **`cobblemon-core`**：共用核心庫（`metadata.zip` 讀寫、BFS 補丁鏈與 `baseTag` 回退、Rayon 多執行緒 SHA-256、Zip Slip 防護、`fabric.mod.json`／雙用資料包分類、`options.txt` 智慧合併、伺服端硬性保護與動態 `level-name`、`server_updater_keep.txt`、備份與回滾、安全自更新）。
-- **`cobblemon-cli`（v1.0.0）**：統一跨平台發佈與無頭同步工具（取代 PowerShell 5.1／7-Zip 腳本，支援完整目錄比對、單檔快推、純伺服端補丁 `0 MB` 玩家下載、`server-check --json`、`server-sync`、`server-rollback`）。
-- **`CobblemonUpdater.exe`（v3.0.1）**：玩家端原生 Rust GUI（超夢主題、內嵌 `jf-openhuninn-2.1` 圓體字型，與舊版 `v2.3.1` 100% 相容可無縫自更新）。
-- **`CobblemonServerUpdater.exe`（v2.0.1）**：伺服端原生 Rust GUI（裂空座主題、內嵌 `jf-openhuninn-2.1` 圓體字型、`模組鎖定管理` 已解鎖置頂＋3 次警告確認，與舊版 `v1.3.0` 100% 相容可無縫自更新）。
+- **`cobblemon-cli`（v1.1.0）**：統一跨平台發佈與無頭同步工具（取代 PowerShell 5.1／7-Zip 腳本，支援完整目錄比對、單檔快推、純伺服端補丁 `0 MB` 玩家下載、`server-check --json`、`server-sync`、`server-rollback`）。
+- **`CobblemonUpdater.exe`（v3.0.2）**：玩家端原生 Rust GUI（超夢主題、內嵌 `jf-openhuninn-2.1` 圓體字型，與舊版 `v2.3.1` 100% 相容可無縫自更新）。
+- **`CobblemonServerUpdater.exe`（v2.0.2）**：伺服端原生 Rust GUI（裂空座主題、內嵌 `jf-openhuninn-2.1` 圓體字型、`模組鎖定管理` 已解鎖置頂＋3 次警告確認，與舊版 `v1.3.0` 100% 相容可無縫自更新）。
 
 ### 🔜 轉 Rust 後的下一階段目標（Post-Rust Goals）
 

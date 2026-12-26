@@ -1,7 +1,7 @@
 use crate::classify::{classify_file_for_sync, is_client_only_config, is_excluded_rel_path};
 use crate::hash::compute_sha256;
 use crate::net::is_safe_https_url;
-use crate::patch_chain::find_patch_chain_with_fallback;
+use crate::patch_chain::{chain_has_client_changes, find_patch_chain_with_fallback};
 use crate::path_safety::resolve_safe_child_path;
 use crate::protection::{personal, server as srv_prot};
 use crate::schema::{
@@ -83,6 +83,25 @@ fn test_patch_chain_bfs_and_base_fallback() {
         find_patch_chain_with_fallback(&patches, "v6.1FIX.1", "v6.1FIX", "v6.1FIX.5").unwrap();
     assert!(fallback2);
     assert_eq!(chain_fb.len(), 3);
+}
+
+#[test]
+fn test_chain_has_client_changes_silent_skip() {
+    let p_srv_only = PatchInfo { from_tag: "v1".into(), to_tag: "v2".into(), size: 0, ..Default::default() };
+    let p_srv_only2 = PatchInfo { from_tag: "v2".into(), to_tag: "v3".into(), size: 0, ..Default::default() };
+    assert!(!chain_has_client_changes(&[&p_srv_only, &p_srv_only2]));
+
+    let p_cli_size = PatchInfo { from_tag: "v3".into(), to_tag: "v4".into(), size: 512, ..Default::default() };
+    assert!(chain_has_client_changes(&[&p_srv_only, &p_cli_size]));
+
+    let p_cli_del = PatchInfo {
+        from_tag: "v3".into(),
+        to_tag: "v4".into(),
+        size: 0,
+        delete_files: vec!["resourcepacks/old.zip".into()],
+        ..Default::default()
+    };
+    assert!(chain_has_client_changes(&[&p_srv_only, &p_cli_del]));
 }
 
 #[test]

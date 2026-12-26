@@ -2,9 +2,9 @@ mod publish;
 
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
-use cobblemon_core::net::{fetch_manifest_json, head_check};
+use cobblemon_core::net::{fetch_diff_summary_json, fetch_manifest_json, head_check};
 use cobblemon_core::path_safety::format_bytes;
-use cobblemon_core::schema::Manifest;
+use cobblemon_core::schema::{DiffSummary, Manifest};
 use cobblemon_core::sync_server::{
     apply_sync_plan, build_sync_plan, load_server_sync_state, resolve_server_dir,
     rollback_from_backup,
@@ -12,8 +12,8 @@ use cobblemon_core::sync_server::{
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-const CLI_VERSION: &str = "1.0.0";
-const USER_AGENT: &str = "CobblemonCli/1.0.0";
+const CLI_VERSION: &str = "1.1.0";
+const USER_AGENT: &str = "CobblemonCli/1.1.0";
 
 #[derive(Parser)]
 #[command(
@@ -430,9 +430,26 @@ fn main() -> Result<()> {
                     continue;
                 }
                 let (ok, info) = head_check(&p.url, USER_AGENT);
-                println!("  [{}] Patch {} ({} -> {}): {info}", if ok { "OK" } else { "FAIL" }, p.file_name, p.from_tag, p.to_tag);
+                println!("  [{}] Client Patch {} ({} -> {}): {info}", if ok { "OK" } else { "FAIL" }, p.file_name, p.from_tag, p.to_tag);
                 if !ok {
                     failed += 1;
+                }
+            }
+            if let Ok(diff_raw) = fetch_diff_summary_json(&manifest.tag, USER_AGENT, 25) {
+                if let Ok(diff) = serde_json::from_str::<DiffSummary>(&diff_raw) {
+                    for dp in &diff.patches {
+                        if dp.url.is_empty() {
+                            continue;
+                        }
+                        if manifest.patches.iter().any(|mp| mp.url == dp.url) {
+                            continue;
+                        }
+                        let (ok, info) = head_check(&dp.url, USER_AGENT);
+                        println!("  [{}] Split Patch {} ({} -> {}): {info}", if ok { "OK" } else { "FAIL" }, dp.file_name, dp.from_tag, dp.to_tag);
+                        if !ok {
+                            failed += 1;
+                        }
+                    }
                 }
             }
             if failed > 0 {

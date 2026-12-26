@@ -10,8 +10,8 @@ fn main() {
             res.set_icon(&icon_dst.to_string_lossy());
             res.set("ProductName", "Cobblemon Server Updater");
             res.set("FileDescription", "方可夢伺服器更新器 (Rust)");
-            res.set("ProductVersion", "2.0.1");
-            res.set("FileVersion", "2.0.1.0");
+            res.set("ProductVersion", "2.0.2");
+            res.set("FileVersion", "2.0.2.0");
             if let Err(e) = res.compile() {
                 println!("cargo:warning=winresource failed: {e}");
             }

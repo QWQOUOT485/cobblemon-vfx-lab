@@ -6,7 +6,7 @@ use anyhow::{bail, Result};
 use chrono::Local;
 use cobblemon_core::hash::compute_sha256;
 use cobblemon_core::net::{fetch_manifest_json, head_check};
-use cobblemon_core::patch_chain::find_patch_chain_with_fallback;
+use cobblemon_core::patch_chain::{chain_has_client_changes, find_patch_chain_with_fallback};
 use cobblemon_core::path_safety::format_bytes;
 use cobblemon_core::protection::personal;
 use cobblemon_core::schema::{ClientUserSettings, Manifest, SelfUpdateCheckResult, UpdaterExeInfo};
@@ -25,8 +25,8 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-const APP_VERSION: &str = "3.0.1";
-const USER_AGENT: &str = "CobblemonPatchUpdater/3.0.1";
+const APP_VERSION: &str = "3.0.2";
+const USER_AGENT: &str = "CobblemonPatchUpdater/3.0.2";
 const LOG_FILE_NAME: &str = "cobblemon-self-update.log";
 const COVER_JPG: &[u8] = include_bytes!("../../../assets/mewtwo_cover.jpg");
 const ICON_ICO: &[u8] = include_bytes!("../../../assets/mewtwo_icon.ico");
@@ -265,6 +265,33 @@ impl UpdaterApp {
                 if let Some((chain, used_fb)) =
                     find_patch_chain_with_fallback(&m.patches, from_tag, &m.base_tag, &m.tag)
                 {
+                    if !chain_has_client_changes(&chain) {
+                        self.primary_btn_text = "啟動遊戲".to_string();
+                        self.local_dot = theme::ACCENT_GREEN;
+                        self.pill_text = "已是最新".to_string();
+                        self.pill_bg = Color32::from_rgb(16, 48, 38);
+                        self.pill_border = Color32::from_rgb(22, 101, 74);
+                        self.pill_fg = Color32::from_rgb(110, 231, 183);
+                        self.status_text = format!(
+                            "已是最新客戶端版本（{} 僅含伺服端調整，免下載）",
+                            m.tag
+                        );
+                        self.speed_text = "100%".to_string();
+                        self.progress_permille = 1000;
+                        let key = format!("srvonly:{}", m.tag);
+                        if self.last_notes_key != key {
+                            self.last_notes_key = key;
+                            self.push_log(
+                                format!(
+                                    "最新版本 {} 僅含伺服端調整，玩家端無須下載任何檔案。",
+                                    m.tag
+                                ),
+                                theme::ACCENT_GREEN,
+                                false,
+                            );
+                        }
+                        return;
+                    }
                     let bytes: u64 = chain.iter().map(|p| p.size).sum();
                     let chain_owned: Vec<_> = chain.iter().map(|p| (*p).clone()).collect();
                     self.pill_text = "有可用更新".to_string();
@@ -444,6 +471,18 @@ impl UpdaterApp {
                         theme::ACCENT_AMBER,
                         false,
                     ));
+                }
+
+                if !force_reapply && !chain_has_client_changes(&chain) {
+                    state.installed_tag = manifest.tag.clone();
+                    state.installed_version_name = manifest.version_name.clone();
+                    let _ = save_updater_state(&ver_dir, &mut state);
+                    let _ = tx.send(WorkerMsg::Log(
+                        format!("{} 僅含伺服端更新，玩家端無須下載，直接啟動遊戲。", manifest.tag),
+                        theme::ACCENT_GREEN,
+                        false,
+                    ));
+                    return Ok((manifest, pcl_exe));
                 }
 
                 let tx_s = tx.clone();
