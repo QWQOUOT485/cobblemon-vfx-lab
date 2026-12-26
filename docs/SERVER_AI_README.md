@@ -5,14 +5,17 @@
 
 ---
 
-## 0. 一鍵工具（推薦人類管理員使用）
+## 0. 一鍵工具（推薦人類管理員／Linux／GSM 使用）
 
-除了交給 AI 手動執行外，現在也可以直接下載或複製 **`CobblemonServerUpdater.exe`**（中文檔名：`方可夢伺服器更新器.exe`，v1.3.0，裂空座圖示與封面）：
-- 固定下載網址：`https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest/download/CobblemonServerUpdater.exe`
-- **開啟不會自動下載，也不會自動啟動伺服器**（請在同步完成後至 GSM 面板開服）。
-- **嚴格不覆蓋既有設定**：硬性保護 `server.properties`、`world/`、`ops.json`、`whitelist.json`、`banned-*.json`、`eula.txt`、`config/ftbessentials.snbt`、`defaultconfigs/ftbessentials-server.snbt`、`logs/`、`crash-reports/`、`backups/`、`*.bat`/`*.sh`、`server.jar`、`fabric-server-*.jar`、`showdown/`、自加模組，以及選用的 `server_updater_keep.txt`（可寫入欲鎖定的客製修補 `.jar`）；且預設勾選 **`保護既有設定檔 (config/)`**，永不覆蓋或刪除任何既有 `config/` 或 `defaultconfigs/` 檔案。
-- 內建 **`模組鎖定管理`** 視窗：所有官方補丁項目預設強制鎖定跟隨官方同步，若確需排除／自刪某個官方項目，必須通過連續 **3 次警告確認**才能解鎖寫入 `server_updater_keep.txt`；管理員自加的非官方模組會自動保留。
-- 內建 SHA-256 驗證、異動前自動備份、**還原上次備份**與 GSM 等級安全自更新（回滾）。
+除了交給 AI 手動執行外，現在也可以直接使用 **Rust 原生工具鏈**（零相依、內建 SHA-256 驗證與備份回滾）：
+
+- **GUI 伺服器更新器 `CobblemonServerUpdater.exe`**（中文檔名：`方可夢伺服器更新器.exe`，Rust **`v2.0.0`**，裂空座圖示與封面，內嵌 open 粉圓圓體）：
+  - 固定下載網址：`https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest/download/CobblemonServerUpdater.exe`
+  - **開啟不會自動下載，也不會自動啟動伺服器**（請在同步完成後至 GSM 面板開服）。
+  - **嚴格不覆蓋既有設定**：硬性保護 `server.properties`、世界目錄（自動讀取 `level-name`）、`ops.json`、`whitelist.json`、`banned-*.json`、`eula.txt`、`config/ftbessentials.snbt`、`defaultconfigs/ftbessentials-server.snbt`、`logs/`、`crash-reports/`、`backups/`、`*.bat`/`*.sh`、`server.jar`、`fabric-server-*.jar`、`showdown/`、自加模組，以及選用的 `server_updater_keep.txt`；且預設勾選 **`保護既有設定 (config/)`**，永不覆蓋或刪除任何既有 `config/` 或 `defaultconfigs/` 檔案。
+  - 內建 **`模組鎖定管理`** 視窗：以權威 `serverManagedMods`（202 個官方伺服端模組）強制鎖定官方項目，**已解鎖項目永遠置頂**，須連續 **3 次警告確認**（預設取消）才能解鎖寫入 `server_updater_keep.txt`；管理員自加的非官方模組會自動保留。
+  - 內建異動前自動備份、**還原上次備份**與安全自更新（舊版 C# `v1.3.0` 可直接無縫升級至 Rust `v2.0.0`）。
+- **跨平台無頭 CLI `cobblemon-cli`（`v1.0.0`，支援 Windows / Linux）**：位於本倉庫 `rust-tools/`，支援 `server-check --json`、`server-sync`、`server-rollback`、`verify-manifest`，方便整合至 Linux 伺服器或 GSM 面板。
 
 ---
 
@@ -32,7 +35,7 @@
      - `resourcepacks/Stronger-Greninja-1.1.1-balanced.zip`
      - `resourcepacks/§eJoStar§c大集合§b1.8专用.zip`
    - 這些含 `data/` 的包會直接影響智蛙機制、拓展 Mega 進化與魔改邏輯，**伺服器必須同步**！
-   - 純視覺資源包（僅含 `assets/`，例如 `resourcepacks/Mega_Eclipse_Wide_Lustre.zip`）則屬於 `client-only`，伺服器略過。
+   - 純視覺資源包（僅含 `assets/`，例如 `resourcepacks/Mega Eclipse Wide Radiance.zip`）則屬於 `client-only`，伺服器略過（註：舊版 `Mega_Eclipse_Wide_Lustre.zip` 已整合進 `san-cobblemon招式技能.jar` 並於 `v6.1FIX.5` 移除）。
 2. **其他影響伺服端的層級**：
    - `mods/*.jar`：`fabric.mod.json` 內 `environment` 為 `"*"`、`server` 或未指定者必須同步；`environment == "client"`（例如 `jo-battle-hud-compat-*.jar`、`jo-performance-*.jar`）伺服器略過。
    - `config/`：非純客戶端的共通設定與語言檔必須同步（例如 `config/c2me.toml`、`config/global_packs.toml`、`config/modernfix-mixins.properties`、`config/packetfixer.properties`、`config/undergroundmining/language/chinese.json`、`config/ftbquests/quests/lang/zh_cn.snbt` 等）。
