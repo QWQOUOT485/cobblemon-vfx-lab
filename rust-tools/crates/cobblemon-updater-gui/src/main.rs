@@ -1,0 +1,1308 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod theme;
+
+use anyhow::{bail, Result};
+use chrono::Local;
+use cobblemon_core::hash::compute_sha256;
+use cobblemon_core::net::{fetch_manifest_json, head_check};
+use cobblemon_core::patch_chain::find_patch_chain_with_fallback;
+use cobblemon_core::path_safety::format_bytes;
+use cobblemon_core::protection::personal;
+use cobblemon_core::schema::{ClientUserSettings, Manifest, SelfUpdateCheckResult, UpdaterExeInfo};
+use cobblemon_core::self_update::{
+    check_self_update, cleanup_stale_artifacts, compare_semver, download_and_verify_self_update,
+    get_log_file_path, get_updates_root_dir, is_directory_writable, reset_log,
+    spawn_and_verify_helper, validate_executable_file, SelfUpdateScriptOptions,
+};
+use cobblemon_core::sync_client::{
+    apply_client_patch_chain, default_client_settings_path, find_pcl_exe, is_version_running,
+    load_client_settings, load_updater_state, prune_previously_managed_obsolete_mods,
+    resolve_version_dir, save_client_settings, save_updater_state,
+};
+use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Stroke, Vec2};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+
+const APP_VERSION: &str = "3.0.0";
+const USER_AGENT: &str = "CobblemonPatchUpdater/3.0.0";
+const LOG_FILE_NAME: &str = "cobblemon-self-update.log";
+const COVER_JPG: &[u8] = include_bytes!("../../../assets/mewtwo_cover.jpg");
+
+#[derive(Clone)]
+struct LogLine {
+    time: String,
+    text: String,
+    color: Color32,
+    bold: bool,
+}
+
+enum WorkerMsg {
+    Log(String, Color32, bool),
+    Status(String, String, Option<u32>),
+    VersionChecked {
+        manifest: Manifest,
+        self_update: SelfUpdateCheckResult,
+        is_manual: bool,
+    },
+    VersionCheckFailed(String),
+    UpdateDone {
+        manifest: Manifest,
+        pcl_exe: Option<PathBuf>,
+        auto_launch: bool,
+    },
+    UpdateFailed(String),
+    SelfUpdateReadyToExit(String),
+    SelfUpdateFailed(String),
+    ImportDone(usize),
+}
+
+struct UpdaterApp {
+    cover: Option<egui::TextureHandle>,
+    settings_path: PathBuf,
+    settings: ClientUserSettings,
+    version_dir: Option<PathBuf>,
+    latest_manifest: Option<Manifest>,
+    latest_self_update: Option<SelfUpdateCheckResult>,
+    is_busy: bool,
+    status_text: String,
+    speed_text: String,
+    progress_permille: u32,
+    hero_badge: String,
+    local_ver_text: String,
+    local_dot: Color32,
+    remote_ver_text: String,
+    remote_dot: Color32,
+    pill_text: String,
+    pill_bg: Color32,
+    pill_border: Color32,
+    pill_fg: Color32,
+    primary_btn_text: String,
+    logs: Vec<LogLine>,
+    last_notes_key: String,
+    show_self_update_modal: bool,
+    show_self_update_before_action: bool,
+    error_popup: Option<String>,
+    info_popup: Option<(String, String)>,
+    tx: Sender<WorkerMsg>,
+    rx: Receiver<WorkerMsg>,
+    preview_out: Option<PathBuf>,
+    frame_count: u32,
+    screenshot_requested: bool,
+}
+
+impl UpdaterApp {
+    fn new(cc: &eframe::CreationContext<'_>, updated_from: Option<String>, preview_out: Option<PathBuf>) -> Self {
+        theme::install_cjk_fonts(&cc.egui_ctx);
+        theme::apply_mewtwo_theme(&cc.egui_ctx);
+        let cover = theme::load_cover_texture(&cc.egui_ctx, COVER_JPG);
+        let (tx, rx) = mpsc::channel();
+        let settings_path = default_client_settings_path();
+        let is_preview = preview_out.is_some();
+
+        let settings = if is_preview {
+            ClientUserSettings::default()
+        } else {
+            load_client_settings(&settings_path)
+        };
+
+        let mut version_dir = None;
+        if !is_preview {
+            if let Ok(exe) = std::env::current_exe() {
+                cleanup_stale_artifacts(&exe, "CobblemonUpdater");
+                if let Some(dir) = exe.parent() {
+                    version_dir = resolve_version_dir(dir);
+                }
+            }
+            if version_dir.is_none() && !settings.game_dir.is_empty() {
+                version_dir = resolve_version_dir(&PathBuf::from(&settings.game_dir));
+            }
+        }
+
+        let mut app = Self {
+            cover,
+            settings_path,
+            settings,
+            version_dir,
+            latest_manifest: None,
+            latest_self_update: None,
+            is_busy: false,
+            status_text: "正在初始化（不會自動下載）...".to_string(),
+            speed_text: String::new(),
+            progress_permille: 0,
+            hero_badge: "檢查中...".to_string(),
+            local_ver_text: "本地版本：尚未偵測".to_string(),
+            local_dot: theme::TEXT_MUTED,
+            remote_ver_text: "最新補丁：檢查中...".to_string(),
+            remote_dot: theme::ACCENT_CYAN,
+            pill_text: "檢查中".to_string(),
+            pill_bg: Color32::from_rgb(30, 41, 59),
+            pill_border: Color32::from_rgb(71, 85, 105),
+            pill_fg: theme::TEXT_SECONDARY,
+            primary_btn_text: "開始下載更新".to_string(),
+            logs: Vec::new(),
+            last_notes_key: String::new(),
+            show_self_update_modal: false,
+            show_self_update_before_action: false,
+            error_popup: None,
+            info_popup: None,
+            tx,
+            rx,
+            preview_out,
+            frame_count: 0,
+            screenshot_requested: false,
+        };
+
+        if is_preview {
+            app.populate_preview();
+        } else {
+            app.refresh_version_labels();
+            if let Some(from) = updated_from {
+                app.push_log(
+                    format!("更新器已成功自更新：v{from} -> v{APP_VERSION}！（Rust 原生核心）"),
+                    theme::ACCENT_GREEN,
+                    true,
+                );
+            }
+            app.spawn_check_version(cc.egui_ctx.clone(), false);
+        }
+
+        app
+    }
+
+    fn populate_preview(&mut self) {
+        self.hero_badge = "v6.1FIX.5".to_string();
+        self.local_ver_text = "本地版本：v6.1FIX.4".to_string();
+        self.local_dot = theme::ACCENT_AMBER;
+        self.remote_ver_text = "最新補丁：v6.1FIX.5".to_string();
+        self.remote_dot = theme::ACCENT_CYAN;
+        self.pill_text = "有可用更新".to_string();
+        self.pill_bg = Color32::from_rgb(54, 42, 20);
+        self.pill_border = Color32::from_rgb(146, 102, 28);
+        self.pill_fg = Color32::from_rgb(253, 224, 71);
+        self.version_dir = Some(PathBuf::from(
+            r"D:\寶可夢工作\game\.minecraft\versions\Lets go cobblemon master [6.1FIX]",
+        ));
+        self.status_text = "有新補丁 v6.1FIX.5（約 5.8 KB），點擊「開始下載更新」。".to_string();
+        self.speed_text = "65%  ·  18.4 MB/s".to_string();
+        self.progress_permille = 650;
+        self.primary_btn_text = "開始下載更新".to_string();
+        self.push_log(
+            "最新補丁：方可夢 6.1FIX.5+科技（移除舊版獨立 Lustre 資源包） (v6.1FIX.5)".to_string(),
+            theme::ACCENT_GREEN,
+            false,
+        );
+        self.push_log("【v6.1FIX.5 更新內容】".to_string(), theme::ACCENT_CYAN, true);
+        self.push_log("  • 移除已整合至招式模組的舊版 Mega_Eclipse_Wide_Lustre.zip".to_string(), theme::TEXT_PRIMARY, false);
+        self.push_log("  • 更新器全面升級至 Rust 原生核心 v3.0.0（更輕、更快、零依賴）".to_string(), theme::TEXT_PRIMARY, false);
+        self.push_log("  • 開啟時絕不自動下載，自動保留所有鍵位、光影、地圖與自加模組".to_string(), theme::TEXT_PRIMARY, false);
+    }
+
+    fn push_log(&mut self, text: String, color: Color32, bold: bool) {
+        let time = Local::now().format("%H:%M:%S").to_string();
+        self.logs.push(LogLine {
+            time,
+            text,
+            color,
+            bold,
+        });
+        if self.logs.len() > 500 {
+            let drain = self.logs.len() - 500;
+            self.logs.drain(0..drain);
+        }
+    }
+
+    fn refresh_version_labels(&mut self) {
+        let local_tag = self
+            .version_dir
+            .as_ref()
+            .map(|d| load_updater_state(d).installed_tag)
+            .unwrap_or_default();
+
+        if self.version_dir.is_none() {
+            self.local_ver_text = "本地版本：請先選擇資料夾".to_string();
+            self.local_dot = theme::TEXT_MUTED;
+        } else if local_tag.is_empty() {
+            self.local_ver_text = "本地版本：基礎底包（尚未套補丁）".to_string();
+            self.local_dot = theme::ACCENT_AMBER;
+        } else {
+            self.local_ver_text = format!("本地版本：{local_tag}");
+            self.local_dot = theme::ACCENT_GREEN;
+        }
+
+        if let Some(m) = self.latest_manifest.clone() {
+            self.hero_badge = m.tag.clone();
+            self.remote_ver_text = format!("最新補丁：{}", m.tag);
+            self.remote_dot = theme::ACCENT_CYAN;
+
+            if self.version_dir.is_none() {
+                self.primary_btn_text = "請先選資料夾".to_string();
+                self.pill_text = "未選目錄".to_string();
+                self.pill_bg = Color32::from_rgb(30, 41, 59);
+                self.pill_border = Color32::from_rgb(71, 85, 105);
+                self.pill_fg = Color32::from_rgb(203, 213, 225);
+                self.status_text = "請先點擊「選擇資料夾」指定你原本的整合包位置。".to_string();
+                return;
+            }
+
+            if local_tag.eq_ignore_ascii_case(&m.tag) {
+                self.primary_btn_text = "啟動遊戲".to_string();
+                self.local_dot = theme::ACCENT_GREEN;
+                self.pill_text = "已是最新".to_string();
+                self.pill_bg = Color32::from_rgb(16, 48, 38);
+                self.pill_border = Color32::from_rgb(22, 101, 74);
+                self.pill_fg = Color32::from_rgb(110, 231, 183);
+                self.status_text = "已是最新補丁版本！點擊「啟動遊戲」即可遊玩。".to_string();
+                self.speed_text = "100%".to_string();
+                self.progress_permille = 1000;
+                self.log_notes_if_changed(&m, None, true);
+            } else {
+                let from_tag = if local_tag.is_empty() { &m.base_tag } else { &local_tag };
+                self.primary_btn_text = "開始下載更新".to_string();
+                self.local_dot = theme::ACCENT_AMBER;
+                if let Some((chain, used_fb)) =
+                    find_patch_chain_with_fallback(&m.patches, from_tag, &m.base_tag, &m.tag)
+                {
+                    let bytes: u64 = chain.iter().map(|p| p.size).sum();
+                    let chain_owned: Vec<_> = chain.iter().map(|p| (*p).clone()).collect();
+                    self.pill_text = "有可用更新".to_string();
+                    self.pill_bg = Color32::from_rgb(54, 42, 20);
+                    self.pill_border = Color32::from_rgb(146, 102, 28);
+                    self.pill_fg = Color32::from_rgb(253, 224, 71);
+                    self.status_text = format!(
+                        "有新補丁 {}（約 {}），點擊「開始下載更新」。",
+                        m.tag,
+                        format_bytes(bytes)
+                    );
+                    let key = format!("upd:{}:{}", m.tag, chain_owned.len());
+                    if self.last_notes_key != key {
+                        if used_fb {
+                            self.push_log(
+                                format!(
+                                    "偵測到舊版標記 ({from_tag}) 已整併，改用 {} -> {} 整合補丁（約 {}）。",
+                                    m.base_tag,
+                                    m.tag,
+                                    format_bytes(bytes)
+                                ),
+                                theme::ACCENT_AMBER,
+                                false,
+                            );
+                        } else {
+                            self.push_log(
+                                format!(
+                                    "偵測到更新 {from_tag} -> {}，共 {} 個補丁（約 {}），點擊按鈕後才會下載。",
+                                    m.tag,
+                                    chain_owned.len(),
+                                    format_bytes(bytes)
+                                ),
+                                theme::TEXT_SECONDARY,
+                                false,
+                            );
+                        }
+                        self.log_notes_if_changed(&m, Some(&chain_owned), false);
+                    }
+                } else {
+                    self.pill_text = "無補丁鏈".to_string();
+                    self.pill_bg = Color32::from_rgb(62, 24, 30);
+                    self.pill_border = Color32::from_rgb(153, 27, 27);
+                    self.pill_fg = Color32::from_rgb(252, 165, 165);
+                    self.status_text = format!("找不到從 {from_tag} 到 {} 的補丁鏈。", m.tag);
+                }
+            }
+        }
+    }
+
+    fn log_notes_if_changed(
+        &mut self,
+        manifest: &Manifest,
+        chain: Option<&[cobblemon_core::schema::PatchInfo]>,
+        up_to_date: bool,
+    ) {
+        let key = format!(
+            "{}:{}:{}",
+            if up_to_date { "up" } else { "upd" },
+            manifest.tag,
+            chain.map(|c| c.len()).unwrap_or(0)
+        );
+        if self.last_notes_key == key {
+            return;
+        }
+        self.last_notes_key = key;
+
+        let mut showed = false;
+        if let Some(ch) = chain {
+            for p in ch {
+                if !p.release_notes.trim().is_empty() {
+                    self.push_log(format!("【{} 更新內容】", p.to_tag), theme::ACCENT_CYAN, true);
+                    for line in p.release_notes.lines() {
+                        let t = line.trim();
+                        if !t.is_empty() {
+                            self.push_log(format!("  {t}"), theme::TEXT_PRIMARY, false);
+                        }
+                    }
+                    showed = true;
+                }
+            }
+        }
+        if !showed && !manifest.release_notes.trim().is_empty() {
+            self.push_log(format!("【{} 更新內容】", manifest.tag), theme::ACCENT_CYAN, true);
+            for line in manifest.release_notes.lines() {
+                let t = line.trim();
+                if !t.is_empty() {
+                    self.push_log(format!("  {t}"), theme::TEXT_PRIMARY, false);
+                }
+            }
+        }
+    }
+
+    fn spawn_check_version(&mut self, ctx: egui::Context, is_manual: bool) {
+        if self.is_busy {
+            return;
+        }
+        self.is_busy = true;
+        let tx = self.tx.clone();
+        self.status_text = "正在檢查最新補丁與更新器版本（不會自動下載）...".to_string();
+        if is_manual {
+            self.push_log("正在手動檢查更新器與補丁版本...".to_string(), theme::TEXT_SECONDARY, false);
+        } else {
+            self.push_log("正在讀取版本資訊（僅檢查版本號與更新內容，按按鈕後才會下載）...".to_string(), theme::TEXT_SECONDARY, false);
+        }
+        thread::spawn(move || {
+            let res = (|| -> Result<(Manifest, SelfUpdateCheckResult)> {
+                let raw = fetch_manifest_json(USER_AGENT, 20)?;
+                let manifest: Manifest = serde_json::from_str(&raw)?;
+                if manifest.tag.is_empty() {
+                    bail!("遠端 manifest.json 格式異常。");
+                }
+                let exe = std::env::current_exe().unwrap_or_default();
+                let self_upd = check_self_update(manifest.updater_exe.as_ref(), &exe, APP_VERSION);
+                Ok((manifest, self_upd))
+            })();
+            match res {
+                Ok((manifest, self_update)) => {
+                    let _ = tx.send(WorkerMsg::VersionChecked {
+                        manifest,
+                        self_update,
+                        is_manual,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerMsg::VersionCheckFailed(e.to_string()));
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn spawn_update_pipeline(&mut self, ctx: egui::Context, force_reapply: bool) {
+        let Some(ver_dir) = self.version_dir.clone() else {
+            self.info_popup = Some((
+                "提醒".to_string(),
+                "請先點擊「選擇資料夾」指定你原本的整合包位置！".to_string(),
+            ));
+            return;
+        };
+        if self.is_busy {
+            return;
+        }
+        self.is_busy = true;
+        let tx = self.tx.clone();
+        let auto_launch = self.settings.auto_launch;
+
+        thread::spawn(move || {
+            let res = (|| -> Result<(Manifest, Option<PathBuf>)> {
+                let _ = tx.send(WorkerMsg::Status("正在檢查最新補丁...".to_string(), String::new(), Some(0)));
+                let raw = fetch_manifest_json(USER_AGENT, 20)?;
+                let manifest: Manifest = serde_json::from_str(&raw)?;
+                if manifest.tag.is_empty() {
+                    bail!("遠端 manifest.json 格式異常。");
+                }
+                let mut state = load_updater_state(&ver_dir);
+                let pcl_exe = find_pcl_exe(&ver_dir);
+                let up_to_date = !force_reapply && state.installed_tag.eq_ignore_ascii_case(&manifest.tag);
+                if up_to_date {
+                    return Ok((manifest, pcl_exe));
+                }
+                if is_version_running(&ver_dir) {
+                    bail!("偵測到 Minecraft 正在執行。\n請先完全關閉遊戲，再點擊「開始下載更新」！");
+                }
+                let from_tag = if force_reapply || state.installed_tag.is_empty() {
+                    &manifest.base_tag
+                } else {
+                    &state.installed_tag
+                };
+                let Some((chain, used_fb)) =
+                    find_patch_chain_with_fallback(&manifest.patches, from_tag, &manifest.base_tag, &manifest.tag)
+                else {
+                    bail!("找不到從 {} 到 {} 的補丁鏈。", from_tag, manifest.tag);
+                };
+                if used_fb {
+                    let _ = tx.send(WorkerMsg::Log(
+                        format!("本機舊版標記 ({from_tag}) 已整併，改用 {} -> {} 整合補丁。", manifest.base_tag, manifest.tag),
+                        theme::ACCENT_AMBER,
+                        false,
+                    ));
+                }
+
+                let tx_s = tx.clone();
+                let ctx_s = ctx.clone();
+                let tx_l = tx.clone();
+                let ctx_l = ctx.clone();
+                apply_client_patch_chain(
+                    &ver_dir,
+                    &chain,
+                    USER_AGENT,
+                    |msg, spd, pct| {
+                        let _ = tx_s.send(WorkerMsg::Status(msg, spd, Some(pct)));
+                        ctx_s.request_repaint();
+                    },
+                    |lg| {
+                        let _ = tx_l.send(WorkerMsg::Log(lg, theme::TEXT_PRIMARY, false));
+                        ctx_l.request_repaint();
+                    },
+                )?;
+
+                if !manifest.managed_mods.is_empty() {
+                    let pruned = prune_previously_managed_obsolete_mods(
+                        &ver_dir.join("mods"),
+                        &state.installed_managed_mods,
+                        &manifest.managed_mods,
+                    );
+                    if pruned > 0 {
+                        let _ = tx.send(WorkerMsg::Log(
+                            format!("已清理 {pruned} 個官方淘汰的舊模組（玩家自加模組已保留）。"),
+                            theme::ACCENT_CYAN,
+                            false,
+                        ));
+                    }
+                }
+
+                state.installed_tag = manifest.tag.clone();
+                state.installed_version_name = manifest.version_name.clone();
+                state.installed_managed_mods = manifest.managed_mods.clone();
+                save_updater_state(&ver_dir, &mut state)?;
+                Ok((manifest, pcl_exe))
+            })();
+
+            match res {
+                Ok((manifest, pcl_exe)) => {
+                    let _ = tx.send(WorkerMsg::UpdateDone {
+                        manifest,
+                        pcl_exe,
+                        auto_launch,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerMsg::UpdateFailed(e.to_string()));
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn spawn_self_update(&mut self, ctx: egui::Context) {
+        if self.is_busy {
+            return;
+        }
+        let Ok(self_exe) = std::env::current_exe() else {
+            self.error_popup = Some("無法取得目前執行檔路徑。".to_string());
+            return;
+        };
+        let exe_dir = self_exe.parent().unwrap_or_else(|| std::path::Path::new("."));
+        if !is_directory_writable(exe_dir) {
+            self.error_popup = Some(format!(
+                "無法寫入更新器所在資料夾，請移至有寫入權限的資料夾再試：\n{}",
+                exe_dir.display()
+            ));
+            return;
+        }
+        self.is_busy = true;
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let ts = Local::now().format("%Y%m%d%H%M%S").to_string();
+            let work_dir = get_updates_root_dir("CobblemonUpdater")
+                .join(format!("upd-{ts}-{}", std::process::id()));
+            let res = (|| -> Result<String> {
+                reset_log(&format!("CobblemonUpdater self-update v{APP_VERSION}"), LOG_FILE_NAME);
+                let _ = tx.send(WorkerMsg::Status("正在確認遠端更新器版本...".to_string(), String::new(), Some(20)));
+                let raw = fetch_manifest_json(USER_AGENT, 20)?;
+                let manifest: Manifest = serde_json::from_str(&raw)?;
+                let fresh = check_self_update(manifest.updater_exe.as_ref(), &self_exe, APP_VERSION);
+                if !fresh.has_update {
+                    bail!("更新器目前已是最新版本 (v{APP_VERSION})。");
+                }
+                let _ = tx.send(WorkerMsg::Log("開始下載新版更新器至獨立暫存區...".to_string(), theme::ACCENT_CYAN, false));
+                let tx_p = tx.clone();
+                let ctx_p = ctx.clone();
+                let staged = download_and_verify_self_update(
+                    &fresh,
+                    &work_dir,
+                    "CobblemonUpdater-new.exe",
+                    USER_AGENT,
+                    |done, total, mbps| {
+                        let pct = if total > 0 { ((done * 850) / total) as u32 } else { 200 };
+                        let show = if total > 0 { ((done * 100) / total).min(100) } else { 0 };
+                        let _ = tx_p.send(WorkerMsg::Status(
+                            format!("下載新版更新器：{} / {}", format_bytes(done), format_bytes(total)),
+                            format!("{show}%  ·  {mbps:.1} MB/s"),
+                            Some(pct.clamp(50, 900)),
+                        ));
+                        ctx_p.request_repaint();
+                    },
+                )?;
+                let _ = tx.send(WorkerMsg::Status("校驗通過，啟動背景安全替換程序...".to_string(), "驗證中".to_string(), Some(920)));
+                let opts = SelfUpdateScriptOptions {
+                    pid: std::process::id(),
+                    target_exe: self_exe.clone(),
+                    downloaded_exe: staged,
+                    expected_sha256: fresh.expected_sha256,
+                    relaunch_exe: self_exe,
+                    relaunch_args: format!("--updated-from {APP_VERSION}"),
+                    work_dir: work_dir.clone(),
+                    log_file_name: LOG_FILE_NAME.to_string(),
+                    mutex_prefix: "CobblemonUpdater".to_string(),
+                    max_wait_iterations: 90,
+                    max_backup_retries: 20,
+                    max_copy_retries: 30,
+                    skip_alive_check: false,
+                    skip_relaunch_on_failure: false,
+                    keep_work_dir_on_exit: false,
+                };
+                spawn_and_verify_helper(&opts, 3500)
+            })();
+            match res {
+                Ok(via) => {
+                    let _ = tx.send(WorkerMsg::SelfUpdateReadyToExit(via));
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_dir_all(&work_dir);
+                    let _ = tx.send(WorkerMsg::SelfUpdateFailed(e.to_string()));
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn process_messages(&mut self, ctx: &egui::Context) {
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                WorkerMsg::Log(t, c, b) => self.push_log(t, c, b),
+                WorkerMsg::Status(s, spd, pct) => {
+                    self.status_text = s;
+                    self.speed_text = spd;
+                    if let Some(p) = pct {
+                        self.progress_permille = p.min(1000);
+                    }
+                }
+                WorkerMsg::VersionChecked {
+                    manifest,
+                    self_update,
+                    is_manual,
+                } => {
+                    self.is_busy = false;
+                    let has_upd = self_update.has_update;
+                    let latest_v = self_update.latest_version.clone();
+                    let expected_sz = self_update.expected_size;
+                    self.push_log(
+                        format!("最新補丁：{} ({})", manifest.version_name, manifest.tag),
+                        theme::ACCENT_GREEN,
+                        false,
+                    );
+                    self.latest_manifest = Some(manifest);
+                    self.latest_self_update = Some(self_update);
+                    if has_upd {
+                        self.push_log(
+                            format!(
+                                "偵測到更新器新版：v{}（{}），請點右上角綠色按鈕安全更新。",
+                                if latest_v.is_empty() { "新版" } else { &latest_v },
+                                format_bytes(expected_sz)
+                            ),
+                            theme::ACCENT_GREEN,
+                            true,
+                        );
+                    } else if is_manual {
+                        self.push_log(
+                            format!("更新器已是最新版本 (v{APP_VERSION})。"),
+                            theme::TEXT_SECONDARY,
+                            false,
+                        );
+                    }
+                    self.refresh_version_labels();
+                }
+                WorkerMsg::VersionCheckFailed(err) => {
+                    self.is_busy = false;
+                    self.status_text = format!("檢查版本失敗：{err}");
+                    self.push_log(format!("檢查版本失敗：{err}"), theme::ACCENT_RED, false);
+                }
+                WorkerMsg::UpdateDone {
+                    manifest,
+                    pcl_exe,
+                    auto_launch,
+                } => {
+                    self.is_busy = false;
+                    self.latest_manifest = Some(manifest.clone());
+                    self.progress_permille = 1000;
+                    self.speed_text = "100%".to_string();
+                    self.status_text = "補丁更新完成！".to_string();
+                    self.push_log(
+                        format!(
+                            "已順利更新至 {} ({})！所有鍵位、光影、地圖與自加模組皆已保留。",
+                            manifest.version_name, manifest.tag
+                        ),
+                        theme::ACCENT_GREEN,
+                        true,
+                    );
+                    self.refresh_version_labels();
+                    if auto_launch {
+                        if let Some(pcl) = pcl_exe {
+                            let _ = std::process::Command::new(&pcl)
+                                .current_dir(pcl.parent().unwrap_or_else(|| std::path::Path::new(".")))
+                                .spawn();
+                            self.push_log("已啟動 Plain Craft Launcher 2。".to_string(), theme::ACCENT_CYAN, false);
+                        }
+                    }
+                }
+                WorkerMsg::UpdateFailed(err) => {
+                    self.is_busy = false;
+                    self.status_text = format!("發生錯誤：{err}");
+                    self.push_log(format!("錯誤：{err}"), theme::ACCENT_RED, true);
+                    self.error_popup = Some(err);
+                }
+                WorkerMsg::SelfUpdateReadyToExit(via) => {
+                    self.push_log(
+                        format!("背景替換程序已啟動 ({via})，即將重啟更新器..."),
+                        theme::ACCENT_GREEN,
+                        true,
+                    );
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                WorkerMsg::SelfUpdateFailed(err) => {
+                    self.is_busy = false;
+                    let lp = get_log_file_path(LOG_FILE_NAME);
+                    self.push_log(format!("更新器自更新失敗：{err}"), theme::ACCENT_RED, true);
+                    self.error_popup = Some(format!("{err}\n\n診斷日誌：\n{}", lp.display()));
+                }
+                WorkerMsg::ImportDone(cnt) => {
+                    self.is_busy = false;
+                    self.push_log(
+                        format!("已成功匯入 {cnt} 項舊版個人化設定與存檔！"),
+                        theme::ACCENT_GREEN,
+                        true,
+                    );
+                    self.info_popup = Some((
+                        "匯入完成".to_string(),
+                        format!("已成功匯入 {cnt} 項舊版個人化設定、按鍵、光影、地圖路徑點與存檔！"),
+                    ));
+                }
+            }
+        }
+    }
+
+    fn handle_screenshot(&mut self, ctx: &egui::Context) {
+        if self.preview_out.is_none() {
+            return;
+        }
+        self.frame_count += 1;
+        if self.frame_count == 3 && !self.screenshot_requested {
+            self.screenshot_requested = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+        }
+        ctx.input(|i| {
+            for ev in &i.events {
+                if let egui::Event::Screenshot { image, .. } = ev {
+                    if let Some(ref out_path) = self.preview_out {
+                        let [w, h] = image.size;
+                        let mut rgba = Vec::with_capacity(w * h * 4);
+                        for p in &image.pixels {
+                            rgba.extend_from_slice(&p.to_srgba_unmultiplied());
+                        }
+                        if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, rgba) {
+                            let _ = buf.save(out_path);
+                        }
+                    }
+                    std::process::exit(0);
+                }
+            }
+        });
+        ctx.request_repaint();
+    }
+}
+
+impl eframe::App for UpdaterApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.process_messages(ctx);
+
+        // Hero Banner
+        egui::TopBottomPanel::top("hero")
+            .frame(Frame::NONE)
+            .exact_height(148.0)
+            .show(ctx, |ui| {
+                let rect = ui.max_rect();
+                if let Some(ref tex) = self.cover {
+                    ui.painter().image(
+                        tex.id(),
+                        rect,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                } else {
+                    ui.painter().rect_filled(rect, 0.0, Color32::from_rgb(38, 18, 68));
+                }
+                // Dark purple gradient scrim (left opaque -> right translucent to showcase Mewtwo)
+                let steps = 20;
+                for s in 0..steps {
+                    let t = s as f32 / steps as f32;
+                    let x0 = rect.left() + rect.width() * t;
+                    let x1 = rect.left() + rect.width() * ((s + 1) as f32 / steps as f32);
+                    let alpha = ((1.0 - t * 0.72) * 230.0) as u8;
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_max(egui::pos2(x0, rect.top()), egui::pos2(x1, rect.bottom())),
+                        0.0,
+                        Color32::from_rgba_unmultiplied(15, 14, 34, alpha),
+                    );
+                }
+                ui.painter().line_segment(
+                    [egui::pos2(rect.left(), rect.bottom()), egui::pos2(rect.right(), rect.bottom())],
+                    Stroke::new(1.5_f32, Color32::from_rgb(139, 92, 246)),
+                );
+
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(22.0, 16.0))), |ui| {
+                    ui.horizontal(|ui| {
+                        Frame::NONE
+                            .fill(Color32::from_rgba_unmultiplied(109, 40, 217, 195))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::symmetric(10, 3))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("COBBLEMON · RUST AUTO UPDATER")
+                                        .size(10.5)
+                                        .strong()
+                                        .color(Color32::from_rgb(233, 213, 255)),
+                                );
+                            });
+                    });
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("方可夢啟動更新器")
+                            .size(26.0)
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new("一鍵純補丁增量更新 · 完整保留鍵位、光影、地圖與自加模組")
+                            .size(12.5)
+                            .color(Color32::from_rgb(216, 212, 242)),
+                    );
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        Frame::NONE
+                            .fill(Color32::from_rgba_unmultiplied(15, 23, 42, 210))
+                            .stroke(Stroke::new(1.0_f32, theme::ACCENT_CYAN))
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(Margin::symmetric(10, 3))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(format!("最新 {}", self.hero_badge))
+                                        .size(11.5)
+                                        .strong()
+                                        .color(theme::ACCENT_CYAN),
+                                );
+                            });
+                        let has_upd = self
+                            .latest_self_update
+                            .as_ref()
+                            .map(|u| u.has_update)
+                            .unwrap_or(false);
+                        let (btn_bg, btn_border, btn_txt) = if has_upd {
+                            (
+                                Color32::from_rgb(16, 86, 62),
+                                theme::ACCENT_GREEN,
+                                format!("更新器有新版 · 點此更新"),
+                            )
+                        } else {
+                            (
+                                Color32::from_rgba_unmultiplied(24, 28, 48, 220),
+                                Color32::from_rgb(94, 108, 152),
+                                format!("更新器 v{APP_VERSION} · 檢查"),
+                            )
+                        };
+                        let btn = egui::Button::new(RichText::new(btn_txt).size(11.5).color(theme::TEXT_PRIMARY))
+                            .fill(btn_bg)
+                            .stroke(Stroke::new(1.0_f32, btn_border))
+                            .corner_radius(CornerRadius::same(12));
+                        if ui.add_enabled(!self.is_busy, btn).clicked() {
+                            if has_upd {
+                                self.show_self_update_before_action = false;
+                                self.show_self_update_modal = true;
+                            } else {
+                                self.spawn_check_version(ctx.clone(), true);
+                            }
+                        }
+                    });
+                });
+            });
+
+        // Footer
+        egui::TopBottomPanel::bottom("footer")
+            .frame(Frame::NONE.fill(theme::BG_MAIN).inner_margin(Margin::symmetric(20, 8)))
+            .show(ctx, |ui| {
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new("保護項目：鍵位 · 光影畫質 · 小地圖路徑點 · 伺服器列表 · 單人存檔 · 自加模組 · 自勾選資源包")
+                            .size(11.0)
+                            .color(theme::TEXT_MUTED),
+                    );
+                });
+            });
+
+        // Main Content
+        egui::CentralPanel::default()
+            .frame(Frame::NONE.fill(theme::BG_MAIN).inner_margin(Margin::symmetric(20, 14)))
+            .show(ctx, |ui| {
+                // Version & directory card
+                Frame::NONE
+                    .fill(theme::BG_CARD)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER_CARD))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(self.local_dot, "●");
+                            ui.label(RichText::new(&self.local_ver_text).size(13.0).strong().color(theme::TEXT_PRIMARY));
+                            ui.add_space(18.0);
+                            ui.colored_label(self.remote_dot, "●");
+                            ui.label(RichText::new(&self.remote_ver_text).size(13.0).strong().color(theme::TEXT_PRIMARY));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                Frame::NONE
+                                    .fill(self.pill_bg)
+                                    .stroke(Stroke::new(1.0_f32, self.pill_border))
+                                    .corner_radius(CornerRadius::same(11))
+                                    .inner_margin(Margin::symmetric(12, 3))
+                                    .show(ui, |ui| {
+                                        ui.label(RichText::new(&self.pill_text).size(11.5).strong().color(self.pill_fg));
+                                    });
+                            });
+                        });
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            Frame::NONE
+                                .fill(theme::BG_INSET)
+                                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(36, 44, 68)))
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(Margin::symmetric(10, 6))
+                                .show(ui, |ui| {
+                                    ui.set_min_width((ui.available_width() - 122.0).max(200.0));
+                                    let dir_str = self
+                                        .version_dir
+                                        .as_ref()
+                                        .map(|d| d.to_string_lossy().to_string())
+                                        .unwrap_or_else(|| "尚未選擇整合包資料夾（請點右側選擇）".to_string());
+                                    ui.add(egui::Label::new(RichText::new(dir_str).size(12.0).color(theme::TEXT_SECONDARY)).truncate());
+                                });
+                            let pick_btn = egui::Button::new(RichText::new("選擇資料夾").size(12.5).strong())
+                                .min_size(Vec2::new(108.0, 30.0));
+                            if ui.add_enabled(!self.is_busy, pick_btn).clicked() {
+                                if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                                    match resolve_version_dir(&folder) {
+                                        Some(v) => {
+                                            self.version_dir = Some(v.clone());
+                                            self.settings.game_dir = v.to_string_lossy().to_string();
+                                            let _ = save_client_settings(&self.settings_path, &self.settings);
+                                            self.last_notes_key.clear();
+                                            self.push_log(format!("已選擇整合包：{}", v.display()), theme::ACCENT_CYAN, false);
+                                            self.refresh_version_labels();
+                                        }
+                                        None => {
+                                            self.error_popup = Some(
+                                                "此資料夾內找不到 mods/ 或 options.txt，請選擇整合包外層、.minecraft 或版本資料夾。".to_string(),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                    });
+
+                ui.add_space(12.0);
+
+                // Progress section
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&self.status_text).size(12.5).color(theme::TEXT_PRIMARY));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new(&self.speed_text).size(12.0).strong().color(theme::ACCENT_CYAN));
+                    });
+                });
+                ui.add_space(5.0);
+                let frac = self.progress_permille as f32 / 1000.0;
+                let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 9.0), egui::Sense::hover());
+                ui.painter().rect_filled(bar_rect, CornerRadius::same(5), theme::BG_INSET);
+                if frac > 0.0 {
+                    let fill_rect = egui::Rect::from_min_size(
+                        bar_rect.min,
+                        Vec2::new(bar_rect.width() * frac.clamp(0.0, 1.0), bar_rect.height()),
+                    );
+                    ui.painter().rect_filled(fill_rect, CornerRadius::same(5), theme::ACCENT_PURPLE);
+                }
+
+                ui.add_space(12.0);
+
+                // Log & changelog card
+                let log_height = (ui.available_height() - 62.0).max(160.0);
+                Frame::NONE
+                    .fill(theme::BG_CARD)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER_CARD))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_min_height(log_height);
+                        ui.set_max_height(log_height);
+                        ui.label(
+                            RichText::new("更新內容與執行紀錄（開啟不會自動下載，點擊按鈕後才開始）")
+                                .size(12.0)
+                                .strong()
+                                .color(theme::TEXT_SECONDARY),
+                        );
+                        ui.add_space(6.0);
+                        Frame::NONE
+                            .fill(theme::BG_INSET)
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::same(8))
+                            .show(ui, |ui| {
+                                egui::ScrollArea::vertical()
+                                    .stick_to_bottom(true)
+                                    .max_height((log_height - 46.0).max(100.0))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        for entry in &self.logs {
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.label(
+                                                    RichText::new(format!("[{}]", entry.time))
+                                                        .size(11.5)
+                                                        .color(theme::TEXT_MUTED),
+                                                );
+                                                let mut rt = RichText::new(&entry.text).size(12.0).color(entry.color);
+                                                if entry.bold {
+                                                    rt = rt.strong();
+                                                }
+                                                ui.label(rt);
+                                            });
+                                        }
+                                    });
+                            });
+                    });
+
+                ui.add_space(12.0);
+
+                // Action buttons row
+                ui.horizontal(|ui| {
+                    let primary = egui::Button::new(
+                        RichText::new(&self.primary_btn_text)
+                            .size(13.5)
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(Color32::from_rgb(124, 58, 237))
+                    .stroke(Stroke::new(1.0_f32, theme::ACCENT_PURPLE))
+                    .min_size(Vec2::new(152.0, 38.0));
+                    if ui.add_enabled(!self.is_busy, primary).clicked() {
+                        if self.latest_self_update.as_ref().map(|u| u.has_update).unwrap_or(false) {
+                            self.show_self_update_before_action = true;
+                            self.show_self_update_modal = true;
+                        } else {
+                            self.spawn_update_pipeline(ctx.clone(), false);
+                        }
+                    }
+
+                    let imp_btn = egui::Button::new(RichText::new("匯入舊版個人化").size(12.5))
+                        .min_size(Vec2::new(124.0, 38.0));
+                    if ui.add_enabled(!self.is_busy && self.version_dir.is_some(), imp_btn).clicked() {
+                        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                            if let (Some(old_ver), Some(new_ver)) = (resolve_version_dir(&folder), self.version_dir.clone()) {
+                                self.is_busy = true;
+                                let tx = self.tx.clone();
+                                let ctx_c = ctx.clone();
+                                thread::spawn(move || {
+                                    match personal::import_old_settings(&old_ver, &new_ver) {
+                                        Ok(cnt) => { let _ = tx.send(WorkerMsg::ImportDone(cnt)); }
+                                        Err(e) => { let _ = tx.send(WorkerMsg::UpdateFailed(e.to_string())); }
+                                    }
+                                    ctx_c.request_repaint();
+                                });
+                            } else {
+                                self.error_popup = Some("所選的舊版資料夾無效（找不到 mods/ 或 options.txt）。".to_string());
+                            }
+                        }
+                    }
+
+                    let re_btn = egui::Button::new(RichText::new("重新套用補丁").size(12.5))
+                        .min_size(Vec2::new(112.0, 38.0));
+                    if ui.add_enabled(!self.is_busy && self.version_dir.is_some(), re_btn).clicked() {
+                        self.spawn_update_pipeline(ctx.clone(), true);
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .checkbox(&mut self.settings.auto_launch, RichText::new("更新後自動啟動 PCL2").size(12.0).color(theme::TEXT_SECONDARY))
+                            .changed()
+                        {
+                            let _ = save_client_settings(&self.settings_path, &self.settings);
+                        }
+                    });
+                });
+            });
+
+        // Self-update confirmation modal
+        if self.show_self_update_modal {
+            let latest_ver = self
+                .latest_self_update
+                .as_ref()
+                .map(|u| {
+                    if u.latest_version.is_empty() {
+                        "新版".to_string()
+                    } else {
+                        format!("v{}", u.latest_version)
+                    }
+                })
+                .unwrap_or_default();
+            let sz_txt = self
+                .latest_self_update
+                .as_ref()
+                .map(|u| format_bytes(u.expected_size))
+                .unwrap_or_default();
+            egui::Window::new("更新方可夢啟動更新器")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.set_min_width(390.0);
+                    ui.label(format!("目前版本：v{APP_VERSION}"));
+                    ui.label(format!("目標版本：{latest_ver}（{sz_txt}）"));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("會先驗證 PE 標頭與 SHA-256，備份舊檔後安全替換並重新啟動（失敗自動回滾）。").size(12.0).color(theme::TEXT_SECONDARY));
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(RichText::new("立即更新更新器").strong()).clicked() {
+                            self.show_self_update_modal = false;
+                            self.spawn_self_update(ctx.clone());
+                        }
+                        if self.show_self_update_before_action && ui.button("略過並繼續").clicked() {
+                            self.show_self_update_modal = false;
+                            self.spawn_update_pipeline(ctx.clone(), false);
+                        }
+                        if ui.button("取消").clicked() {
+                            self.show_self_update_modal = false;
+                        }
+                    });
+                });
+        }
+
+        if let Some(err) = self.error_popup.clone() {
+            egui::Window::new("錯誤")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.set_max_width(420.0);
+                    ui.label(RichText::new(&err).color(theme::ACCENT_RED));
+                    ui.add_space(10.0);
+                    if ui.button("確定").clicked() {
+                        self.error_popup = None;
+                    }
+                });
+        }
+
+        if let Some((title, body)) = self.info_popup.clone() {
+            egui::Window::new(&title)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.set_max_width(420.0);
+                    ui.label(&body);
+                    ui.add_space(10.0);
+                    if ui.button("確定").clicked() {
+                        self.info_popup = None;
+                    }
+                });
+        }
+
+        self.handle_screenshot(ctx);
+    }
+}
+
+fn run_self_test_manifest() -> Result<()> {
+    let raw = fetch_manifest_json(USER_AGENT, 25)?;
+    let manifest: Manifest = serde_json::from_str(&raw)?;
+    println!("Manifest tag={} base={} mods={}", manifest.tag, manifest.base_tag, manifest.managed_mods.len());
+    if manifest.tag.is_empty() {
+        bail!("tag 為空");
+    }
+    if let Some(ref u) = manifest.updater_exe {
+        let (ok, info) = head_check(&u.url, USER_AGENT);
+        println!("updaterExe v{}: {info}", u.version);
+        if !ok {
+            bail!("updaterExe HEAD check failed: {info}");
+        }
+    }
+    for p in &manifest.patches {
+        if !p.url.is_empty() {
+            let (ok, info) = head_check(&p.url, USER_AGENT);
+            println!("patch {}: {info}", p.file_name);
+            if !ok {
+                bail!("patch HEAD check failed: {info}");
+            }
+        }
+    }
+    println!("SELF_TEST_MANIFEST PASS");
+    Ok(())
+}
+
+fn run_self_test_selfupdate() -> Result<()> {
+    let mut pass = 0usize;
+    assert_eq!(compare_semver("3.0.0", "2.3.1"), std::cmp::Ordering::Greater);
+    pass += 1;
+    assert_eq!(compare_semver("2.3.1", "2.3.1"), std::cmp::Ordering::Equal);
+    pass += 1;
+    assert_eq!(compare_semver("2.0.0-alpha", "2.0.0"), std::cmp::Ordering::Less);
+    pass += 1;
+
+    let tmp = std::env::temp_dir().join(format!("cobblemon_client_selftest_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp)?;
+
+    let bad = tmp.join("bad.exe");
+    std::fs::write(&bad, vec![0u8; 8192])?;
+    if validate_executable_file(&bad, 8192, "").is_err() {
+        pass += 1;
+    } else {
+        bail!("應該拒絕缺少 PE MZ 標頭的檔案");
+    }
+
+    let self_exe = std::env::current_exe()?;
+    let target = tmp.join("target_app.exe");
+    std::fs::copy(&self_exe, &target)?;
+    let sha = compute_sha256(&target)?;
+    let sz = std::fs::metadata(&target)?.len();
+    validate_executable_file(&target, sz, &sha)?;
+    pass += 1;
+
+    let info = UpdaterExeInfo {
+        version: "9.9.9".into(),
+        url: "https://example.com/app.exe".into(),
+        sha256: sha.clone(),
+        size: sz,
+    };
+    let chk = check_self_update(Some(&info), &target, APP_VERSION);
+    if chk.has_update {
+        pass += 1;
+    } else {
+        bail!("check_self_update 應該回報有新版");
+    }
+
+    // Real helper spawn & marker verification test
+    let marker = tmp.join("relaunch_marker.txt");
+    let work_dir = tmp.join("work");
+    let opts = SelfUpdateScriptOptions {
+        pid: 0,
+        target_exe: target.clone(),
+        downloaded_exe: self_exe.clone(),
+        expected_sha256: sha,
+        relaunch_exe: target.clone(),
+        relaunch_args: format!("--self-update-verify-marker \"{}\"", marker.display()),
+        work_dir,
+        log_file_name: format!("cobblemon-client-selftest-{}.log", std::process::id()),
+        mutex_prefix: "CobblemonClientSelfTest".to_string(),
+        max_wait_iterations: 4,
+        max_backup_retries: 5,
+        max_copy_retries: 5,
+        skip_alive_check: true,
+        skip_relaunch_on_failure: true,
+        keep_work_dir_on_exit: false,
+    };
+    let via = spawn_and_verify_helper(&opts, 5000)?;
+    pass += 1;
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+    while std::time::Instant::now() < deadline && !marker.exists() {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    if marker.exists() {
+        let body = std::fs::read_to_string(&marker)?;
+        if body.contains(&format!("RELAUNCH_OK:{APP_VERSION}")) {
+            pass += 1;
+        } else {
+            bail!("relaunch marker 內容異常：{body}");
+        }
+    } else {
+        bail!("helper ({via}) 未在時限內產生 relaunch marker");
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+    println!("SELF_TEST_SELFUPDATE PASS ({pass}/{pass}, via={via})");
+    Ok(())
+}
+
+fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    let mut updated_from: Option<String> = None;
+    let mut preview_out: Option<PathBuf> = None;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--version" => {
+                println!("{APP_VERSION}");
+                return Ok(());
+            }
+            "--self-update-verify-marker" if i + 1 < args.len() => {
+                let p = PathBuf::from(&args[i + 1]);
+                if let Some(parent) = p.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let ok = std::fs::write(&p, format!("RELAUNCH_OK:{APP_VERSION}")).is_ok();
+                std::process::exit(if ok { 0 } else { 1 });
+            }
+            "--self-test-manifest" => {
+                if let Err(e) = run_self_test_manifest() {
+                    eprintln!("FAIL: {e}");
+                    std::process::exit(1);
+                }
+                return Ok(());
+            }
+            "--self-test-selfupdate" => {
+                if let Err(e) = run_self_test_selfupdate() {
+                    eprintln!("FAIL: {e}");
+                    std::process::exit(1);
+                }
+                return Ok(());
+            }
+            "--updated-from" if i + 1 < args.len() => {
+                updated_from = Some(args[i + 1].clone());
+                i += 1;
+            }
+            "--render-preview" if i + 1 < args.len() => {
+                preview_out = Some(PathBuf::from(&args[i + 1]));
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("方可夢啟動更新器")
+            .with_inner_size([760.0, 600.0])
+            .with_min_inner_size([700.0, 540.0])
+            .with_resizable(true),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "方可夢啟動更新器",
+        options,
+        Box::new(move |cc| Ok(Box::new(UpdaterApp::new(cc, updated_from, preview_out)))),
+    )
+}

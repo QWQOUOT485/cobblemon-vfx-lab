@@ -1,0 +1,21 @@
+fn main() {
+    #[cfg(windows)]
+    {
+        let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR not set");
+        let icon_src = std::path::Path::new("../../assets/mewtwo_icon.ico");
+        let icon_dst = std::path::Path::new(&out_dir).join("mewtwo_icon.ico");
+        if icon_src.is_file() {
+            std::fs::copy(icon_src, &icon_dst).expect("copy mewtwo_icon.ico to OUT_DIR");
+            let mut res = winresource::WindowsResource::new();
+            res.set_icon(&icon_dst.to_string_lossy());
+            res.set("ProductName", "Cobblemon Auto Updater");
+            res.set("FileDescription", "方可夢啟動更新器 (Rust)");
+            res.set("ProductVersion", "3.0.0");
+            res.set("FileVersion", "3.0.0.0");
+            if let Err(e) = res.compile() {
+                println!("cargo:warning=winresource failed: {e}");
+            }
+        }
+        println!("cargo:rerun-if-changed=../../assets/mewtwo_icon.ico");
+    }
+}
