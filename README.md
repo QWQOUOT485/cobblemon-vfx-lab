@@ -6,6 +6,10 @@
 
 ![左為 Wide，右為 Lustre](Wide/review/lustre/compare.png)
 
+## 安裝與還原
+
+將 [Lustre 資源包](Wide/release/Mega%20Eclipse%20Wide%20Lustre.zip) 放入遊戲實例的 `resourcepacks`，在資源包畫面啟用，並排在其他修改 Mega 粒子的資源包上方。一次只啟用一版 Wide。要還原時停用 Lustre，改用 [Wide 原版](Wide/release/Mega%20Eclipse%20Wide.zip)。完整原版快照見 `wide-v1` 標籤。
+
 ## 在本機重建
 
 使用 Python 3.11 以上版本，在專案根目錄執行。第二行的引號內填入本機的 Mega Showdown JAR 路徑。
@@ -15,7 +19,7 @@ py -m pip install -r Wide/requirements.txt
 py Wide/build.py "D:\Game\mods\mega_showdown.jar"
 ```
 
-參考環境為 Minecraft 1.21.1、Cobblemon 1.8.4、Mega Showdown 1.4+1.8.4。產生器會從本機 JAR 讀取原版事件和預覽用圖示。建置後，確認驗證完成，再將 `Wide/Mega Eclipse Wide Lustre.zip` 放進該遊戲實例的 `resourcepacks`，在資源包畫面選用，放在其他修改 Mega 粒子的包上方。一次只啟用一版 Wide。需要還原時，從 `wide-v1` 取回原版資源包。
+參考環境為 Minecraft 1.21.1、Cobblemon 1.8.4、Mega Showdown 1.4+1.8.4。產生器會從本機 JAR 讀取原版事件和預覽用圖示。驗證完成後，資源包會輸出到 `Wide/Mega Eclipse Wide Lustre.zip`。
 
 ## 改哪裡
 
