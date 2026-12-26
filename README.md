@@ -2,13 +2,13 @@
 
 目前版本為 [Mega Eclipse Wide Lustre](Wide/release/Mega%20Eclipse%20Wide%20Lustre.zip)。以 Wide 的日夜雙視角影片作為美術基準，保留粉紫球體、旋轉金環、黑白衝擊和最後的 Mega 標記。原始產生器保存在 `wide-original` 標籤。
 
-[九秒預覽](Wide/review/lustre/04-preview.mp4) · [左舊右新對照影片](Wide/review/lustre/compare.mp4) · [原版資源包](Wide/release/Mega%20Eclipse%20Wide.zip) · [特效規格](docs/art-direction.md) · [Mega 時間軸](docs/mega.md) · [新招式範本](docs/template.md)
+[九秒預覽](Wide/review/lustre/04-preview.mp4) · [左舊右新對照影片](Wide/review/lustre/compare.mp4) · [特效規格](docs/art-direction.md) · [Mega 時間軸](docs/mega.md) · [新招式範本](docs/template.md)
 
 ![左為 Wide，右為 Lustre](Wide/review/lustre/compare.png)
 
 ## 安裝與還原
 
-將 [Lustre 資源包](Wide/release/Mega%20Eclipse%20Wide%20Lustre.zip) 放入遊戲實例的 `resourcepacks`，在資源包畫面啟用，並排在其他修改 Mega 粒子的資源包上方。一次只啟用一版 Wide。要還原時停用 Lustre，改用 [Wide 原版](Wide/release/Mega%20Eclipse%20Wide.zip)。完整原版快照見 `wide-v1` 標籤。
+將 [Lustre 資源包](Wide/release/Mega%20Eclipse%20Wide%20Lustre.zip) 放入遊戲實例的 `resourcepacks`，在資源包畫面啟用，並排在其他修改 Mega 粒子的資源包上方。一次只啟用一版 Wide。要還原時停用 Lustre，改用 [Wide 原版](Wide/archive/wide-v1/Mega%20Eclipse%20Wide.zip)。完整原版快照見 `wide-v1` 標籤。
 
 ## 在本機重建
 

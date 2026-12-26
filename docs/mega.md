@@ -1,6 +1,6 @@
 # Mega Eclipse Wide Lustre
 
-美術基準為使用者選定的 [Wide 原版影片](../Wide/review/04-preview.mp4)。原片 9 秒，每秒 60 幀，左側是白天低視角，右側是夜間高視角。[檢視逐幀對照](../Wide/review/06-review.png)。原包 SHA-256 為 `28B6A0B1FAD0F7685658460599D77ADC8466ADD725438D40D7BF73CAD396FAF0`。
+美術基準為使用者選定的 [Wide 原版影片](../Wide/archive/wide-v1/04-preview.mp4)。原片 9 秒，每秒 60 幀，左側是白天低視角，右側是夜間高視角。[檢視逐幀對照](../Wide/archive/wide-v1/06-review.png)。原包 SHA-256 為 `28B6A0B1FAD0F7685658460599D77ADC8466ADD725438D40D7BF73CAD396FAF0`。
 
 ## 聚光 → 變身 → 散開
 
