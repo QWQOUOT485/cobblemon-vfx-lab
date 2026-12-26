@@ -21,7 +21,7 @@ ROOT_PARTICLE = PARTICLES + "/mega_evolution.particle.json"
 EFFECT_DATA = "data/mega_showdown/mega_showdown/effect/mega_evolution.json"
 MEGA_ICON_PATH = ASSETS + "/textures/particle/mega_icon.png"
 MEGA_SILHOUETTE_PATH = ASSETS + "/textures/particle/mega_icon_silhouette.png"
-PACK_NAME = "Mega Eclipse Wide Lustre.zip"
+PACK_NAME = "Mega Eclipse Wide Radiance.zip"
 
 LEGACY_SCALE = "math.clamp(q.entity_size / 1.5, 0.75, 1.8)"
 SCALE = "math.max(1, q.entity_size)"
@@ -963,7 +963,7 @@ def export_pack(jar: Path, frames: dict[str, list[Image.Image]]) -> tuple[Path, 
                 {
                     "pack": {
                         "pack_format": 34,
-                        "description": "Mega Eclipse Wide | Exterior eclipse arcs & B&W transformation impact",
+                        "description": "Mega Eclipse Wide Radiance | Twin comets & golden shockwaves",
                     }
                 },
                 indent=2,
@@ -2342,10 +2342,12 @@ def main() -> None:
 
     frames = {layer[0]: [tile(layer[0], n, layer[-1]) for n in range(layer[-1])] for layer in LAYERS}
     from lustre import polish
+    from radiance import enrich
     for name, tiles in frames.items():
         for n, im in enumerate(tiles):
             if name != "impact":
                 polish(im, name, n, len(tiles))
+                enrich(im, name, n, len(tiles))
     assets_path = channel_sheet(frames)
     pack_path, deluxe_root, timing_log = export_pack(args.jar, frames)
     contact_path, impact_path, video_path, comparison_path = generate_previews(args.jar, frames, deluxe_root)

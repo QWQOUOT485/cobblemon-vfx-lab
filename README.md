@@ -51,17 +51,17 @@ https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest/download/SE
 
 ---
 
-## 4. Mega 進化特效（Mega Eclipse Wide Lustre）
+## 4. Mega 進化特效（Mega Eclipse Wide Radiance）
 
-目前版本為 [Mega Eclipse Wide Lustre](Wide/release/Mega%20Eclipse%20Wide%20Lustre.zip)。以 Wide 的日夜雙視角影片作為美術基準，保留粉紫球體、旋轉金環、黑白衝擊和最後的 Mega 標記。原始產生器保存在 `wide-original` 標籤。
+目前版本為 [Mega Eclipse Wide Radiance](Wide/release/Mega%20Eclipse%20Wide%20Radiance.zip)。粉紫球體外新增雙彗星，變身後接第二圈金色衝擊波，星芒沿兩側上升。原始產生器保存在 `wide-original` 標籤。
 
-[九秒預覽](Wide/review/lustre/04-preview.mp4) · [左舊右新對照影片](Wide/review/lustre/compare.mp4) · [特效規格](docs/art-direction.md) · [Mega 時間軸](docs/mega.md) · [新招式範本](docs/template.md)
+[九秒預覽](Wide/review/radiance/04-preview.mp4) · [左舊右新對照影片](Wide/review/radiance/compare.mp4) · [特效規格](docs/art-direction.md) · [Mega 時間軸](docs/mega.md) · [新招式範本](docs/template.md)
 
-![左為 Wide，右為 Lustre](Wide/review/lustre/compare.png)
+![左為 Lustre，右為 Radiance](Wide/review/radiance/compare.png)
 
 ### 安裝與還原
 
-將 [Lustre 資源包](Wide/release/Mega%20Eclipse%20Wide%20Lustre.zip) 放入遊戲實例的 `resourcepacks`，在資源包畫面啟用，並排在其他修改 Mega 粒子的資源包上方。一次只啟用一版 Wide。要還原時停用 Lustre，改用 [Wide 原版](Wide/archive/wide-v1/Mega%20Eclipse%20Wide.zip)。完整原版快照見 `wide-v1` 標籤。
+將 [Radiance 資源包](Wide/release/Mega%20Eclipse%20Wide%20Radiance.zip) 放入遊戲實例的 `resourcepacks`，在資源包畫面啟用，並排在其他修改 Mega 粒子的資源包上方。一次只啟用一版 Wide。要還原時停用 Radiance，改用 [Lustre](Wide/release/Mega%20Eclipse%20Wide%20Lustre.zip) 或 [Wide 原版](Wide/archive/wide-v1/Mega%20Eclipse%20Wide.zip)。完整原版快照見 `wide-v1` 標籤。
 
 ### 在本機重建
 
@@ -72,10 +72,11 @@ py -m pip install -r Wide/requirements.txt
 py Wide/build.py "D:\Game\mods\mega_showdown.jar"
 ```
 
-參考環境為 Minecraft 1.21.1、Cobblemon 1.8.4、Mega Showdown 1.4+1.8.4。產生器會從本機 JAR 讀取原版事件和預覽用圖示。驗證完成後，資源包會輸出到 `Wide/Mega Eclipse Wide Lustre.zip`。
+參考環境為 Minecraft 1.21.1、Cobblemon 1.8.4、Mega Showdown 1.4+1.8.4。產生器會從本機 JAR 讀取原版事件和預覽用圖示。驗證完成後，資源包會輸出到 `Wide/Mega Eclipse Wide Radiance.zip`。
 
 | 需求 | 入口 |
 | --- | --- |
+| 調整雙彗星、地面光芒與衝擊波 | [radiance.py](Wide/radiance.py) |
 | 微調金色掃光與星芒 | `Wide/lustre.py` 的 `CFG` 與 `polish` |
 | 改輪廓、配色、每格圖案 | `Wide/build.py` 的 `tile` 與色票 |
 | 改尺寸、錨點和時間 | `LAYERS`、`OUTER_EMITTERS` 與 `build_additive_root` |
