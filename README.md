@@ -66,19 +66,21 @@ https://raw.githubusercontent.com/QWQOUOT485/lets-go-cobblemon-tech/main/docs/SE
 
 ---
 
-## 4. Mega 進化特效（Mega Eclipse Wide Radiance）
+## 4. Mega 進化特效
 
-目前版本為 [Mega Eclipse Wide Radiance](Wide/release/Mega%20Eclipse%20Wide%20Radiance.zip)。粉紫球體外新增雙彗星，變身後接第二圈金色衝擊波，星芒沿兩側上升。原始產生器保存在 `wide-original` 標籤。
+自整合包 `v6.1FIX.5` 起，Mega 進化特效已整合進 `san-cobblemon招式技能.jar`。使用整合包附帶的模組即可，無需另裝 Mega Eclipse Wide 資源包。若曾手動啟用舊版 Wide、Lustre 或 Radiance，請在資源包選單停用，避免舊資源覆蓋模組內建的特效。
+
+### 歷史預覽與製作資料
+
+下方是獨立資源包時期的版本對照。Radiance 在粉紫球體外加入雙彗星，變身後接第二圈金色衝擊波，星芒沿兩側上升。
 
 [九秒預覽](Wide/review/radiance/04-preview.mp4) · [左舊右新對照影片](Wide/review/radiance/compare.mp4) · [特效規格](docs/art-direction.md) · [Mega 時間軸](docs/mega.md) · [新招式範本](docs/template.md)
 
 ![左為 Lustre，右為 Radiance](Wide/review/radiance/compare.png)
 
-### 安裝與還原
+[歷史 Radiance 資源包](Wide/release/Mega%20Eclipse%20Wide%20Radiance.zip) · [歷史 Lustre 資源包](Wide/release/Mega%20Eclipse%20Wide%20Lustre.zip) · [Wide 原版快照](../../tree/wide-v1) · [原始產生器](../../tree/wide-original)
 
-將 [Radiance 資源包](Wide/release/Mega%20Eclipse%20Wide%20Radiance.zip) 放入遊戲實例的 `resourcepacks`，在資源包畫面啟用，並排在其他修改 Mega 粒子的資源包上方。一次只啟用一版 Wide。要還原時停用 Radiance，改用 [Lustre](Wide/release/Mega%20Eclipse%20Wide%20Lustre.zip) 或 [Wide 原版](Wide/archive/wide-v1/Mega%20Eclipse%20Wide.zip)。完整原版快照見 `wide-v1` 標籤。
-
-### 在本機重建
+### 重建歷史資源包
 
 使用 Python 3.11 以上版本，在專案根目錄執行。第二行的引號內填入本機的 Mega Showdown JAR 路徑。
 
