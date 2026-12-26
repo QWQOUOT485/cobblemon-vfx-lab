@@ -2,6 +2,8 @@
 
 提供玩家**一鍵純補丁更新（保留鍵位與個人化設定）**、**伺服器 AI 自動同步清單**，以及 **Mega 進化特效資源與開發文件**。
 
+**戰鬥同步研究**　[Roadmap](docs/battle-sync/roadmap.md) · [模組與資料包盤點](docs/battle-sync/research.md) · [同步框架提案](docs/battle-sync/design.md) · [實驗與驗收](docs/battle-sync/lab.md)
+
 > **靈感來源與致謝**：本開源專案的內容基於以下原作者於 Bilibili 的分享進行靈感發想與改編，請前往原影片支持原作者：
 > - **整合包靈感與基礎**：https://www.bilibili.com/video/BV1WZUVzDEzV/
 > - **招式／技能特效改編來源**：https://www.bilibili.com/video/BV1TRSYzEEDe/
