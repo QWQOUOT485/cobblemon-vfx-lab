@@ -1,10 +1,10 @@
 # Cobblemon VFX Lab
 
-目前主分支收錄 [Mega Eclipse Wide 原版資源包](Wide/release/Mega%20Eclipse%20Wide.zip)。以 Wide 的日夜雙視角影片作為美術基準，保留粉紫球體、旋轉金環、黑白衝擊和最後的 Mega 標記。原始產生器保存在 `wide-original` 標籤。
+目前版本為 [Mega Eclipse Wide Lustre](Wide/release/Mega%20Eclipse%20Wide%20Lustre.zip)。以 Wide 的日夜雙視角影片作為美術基準，保留粉紫球體、旋轉金環、黑白衝擊和最後的 Mega 標記。原始產生器保存在 `wide-original` 標籤。
 
-[九秒預覽](Wide/review/04-preview.mp4) · [特效規格](docs/art-direction.md) · [Mega 時間軸](docs/mega.md) · [新招式範本](docs/template.md)
+[九秒預覽](Wide/review/lustre/04-preview.mp4) · [左舊右新對照影片](Wide/review/lustre/compare.mp4) · [原版資源包](Wide/release/Mega%20Eclipse%20Wide.zip) · [特效規格](docs/art-direction.md) · [Mega 時間軸](docs/mega.md) · [新招式範本](docs/template.md)
 
-![日夜分鏡](Wide/review/02-contact-sheet.png)
+![左為 Wide，右為 Lustre](Wide/review/lustre/compare.png)
 
 ## 在本機重建
 
@@ -15,17 +15,16 @@ py -m pip install -r Wide/requirements.txt
 py Wide/build.py "D:\Game\mods\mega_showdown.jar"
 ```
 
-參考環境為 Minecraft 1.21.1、Cobblemon 1.8.4、Mega Showdown 1.4+1.8.4。產生器會從本機 JAR 讀取原版事件和預覽用圖示。建置後，確認驗證完成，再將 `Wide/Mega Eclipse Wide.zip` 放進該遊戲實例的 `resourcepacks`，在資源包畫面選用，放在其他修改 Mega 粒子的包上方。一次只啟用一版 Wide。需要還原時，從 `wide-v1` 取回原版資源包。
+參考環境為 Minecraft 1.21.1、Cobblemon 1.8.4、Mega Showdown 1.4+1.8.4。產生器會從本機 JAR 讀取原版事件和預覽用圖示。建置後，確認驗證完成，再將 `Wide/Mega Eclipse Wide Lustre.zip` 放進該遊戲實例的 `resourcepacks`，在資源包畫面選用，放在其他修改 Mega 粒子的包上方。一次只啟用一版 Wide。需要還原時，從 `wide-v1` 取回原版資源包。
 
 ## 改哪裡
 
 | 需求 | 入口 |
 |---|---|
-| 微調金色掃光與星芒 | `Wide/build.py` 的 `faceted_arc`、`faceted_diamond` 與 `tile` |
+| 微調金色掃光與星芒 | `Wide/lustre.py` 的 `CFG` 與 `polish` |
 | 改輪廓、配色、每格圖案 | `Wide/build.py` 的 `tile` 與色票 |
 | 改尺寸、錨點和時間 | `LAYERS`、`OUTER_EMITTERS` 與 `build_additive_root` |
 | 核對遊戲資源 | `export_pack`、`validate_pack` |
 | 更新離線預覽 | `preview_frame`、`generate_previews` |
 
 預覽把實際輸出的特效圖集疊在簡化模型上。球體遮擋、遊戲原粒子和光影效果均為近似。實機驗收要另記遊戲版本、光影、距離和截圖。
-
