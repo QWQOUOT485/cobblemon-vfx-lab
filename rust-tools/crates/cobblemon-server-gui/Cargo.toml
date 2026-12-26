@@ -1,6 +1,6 @@
 [package]
 name = "cobblemon-server-gui"
-version = "2.0.0"
+version = "2.0.1"
 edition.workspace = true
 license.workspace = true
 
@@ -17,6 +17,12 @@ rfd.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { workspace = true, features = ["dx12", "wgsl"] }
+
+[target.'cfg(unix)'.dependencies]
+wgpu = { workspace = true, features = ["wgsl"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource.workspace = true

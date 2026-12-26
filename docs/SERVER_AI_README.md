@@ -9,12 +9,12 @@
 
 除了交給 AI 手動執行外，現在也可以直接使用 **Rust 原生工具鏈**（零相依、內建 SHA-256 驗證與備份回滾）：
 
-- **GUI 伺服器更新器 `CobblemonServerUpdater.exe`**（中文檔名：`方可夢伺服器更新器.exe`，Rust **`v2.0.0`**，裂空座圖示與封面，內嵌 open 粉圓圓體）：
+- **GUI 伺服器更新器 `CobblemonServerUpdater.exe`**（中文檔名：`方可夢伺服器更新器.exe`，Rust **`v2.0.1`**，裂空座圖示與封面，內嵌 open 粉圓圓體）：
   - 固定下載網址：`https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest/download/CobblemonServerUpdater.exe`
   - **開啟不會自動下載，也不會自動啟動伺服器**（請在同步完成後至 GSM 面板開服）。
   - **嚴格不覆蓋既有設定**：硬性保護 `server.properties`、世界目錄（自動讀取 `level-name`）、`ops.json`、`whitelist.json`、`banned-*.json`、`eula.txt`、`config/ftbessentials.snbt`、`defaultconfigs/ftbessentials-server.snbt`、`logs/`、`crash-reports/`、`backups/`、`*.bat`/`*.sh`、`server.jar`、`fabric-server-*.jar`、`showdown/`、自加模組，以及選用的 `server_updater_keep.txt`；且預設勾選 **`保護既有設定 (config/)`**，永不覆蓋或刪除任何既有 `config/` 或 `defaultconfigs/` 檔案。
   - 內建 **`模組鎖定管理`** 視窗：以權威 `serverManagedMods`（202 個官方伺服端模組）強制鎖定官方項目，**已解鎖項目永遠置頂**，須連續 **3 次警告確認**（預設取消）才能解鎖寫入 `server_updater_keep.txt`；管理員自加的非官方模組會自動保留。
-  - 內建異動前自動備份、**還原上次備份**與安全自更新（舊版 C# `v1.3.0` 可直接無縫升級至 Rust `v2.0.0`）。
+  - 內建異動前自動備份、**還原上次備份**與安全自更新（舊版 C# `v1.3.0` 可直接無縫升級至 Rust `v2.0.1`）。
 - **跨平台無頭 CLI `cobblemon-cli`（`v1.0.0`，支援 Windows / Linux）**：位於本倉庫 `rust-tools/`，支援 `server-check --json`、`server-sync`、`server-rollback`、`verify-manifest`，方便整合至 Linux 伺服器或 GSM 面板。
 
 ---

@@ -1,3 +1,5 @@
+use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+use eframe::wgpu;
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke, Visuals};
 use std::sync::Arc;
 
@@ -19,7 +21,8 @@ const HUNINN_FONT: &[u8] = include_bytes!("../../../assets/jf-openhuninn-2.1.ttf
 pub fn install_cjk_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
 
-    // Embedded cute rounded TC font (justfont open 粉圓 v2.1, SIL OFL 1.1)
+    // Embedded cute rounded TC font ONLY (no 21 MB system msjh.ttc bloat).
+    // egui default_fonts remain as automatic fallback for ASCII/symbols.
     fonts.font_data.insert(
         "huninn".to_owned(),
         Arc::new(FontData::from_static(HUNINN_FONT)),
@@ -34,34 +37,6 @@ pub fn install_cjk_fonts(ctx: &egui::Context) {
         .entry(FontFamily::Monospace)
         .or_default()
         .insert(0, "huninn".to_owned());
-
-    // System CJK fallback for any rare characters not in open-huninn
-    let candidates = [
-        r"C:\Windows\Fonts\msjh.ttc",
-        r"C:\Windows\Fonts\msjhbd.ttc",
-        r"C:\Windows\Fonts\mingliu.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/noto/NotoSansTC-Regular.otf",
-        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-    ];
-    for path in candidates {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts
-                .font_data
-                .insert("cjk_fallback".to_owned(), Arc::new(FontData::from_owned(bytes)));
-            fonts
-                .families
-                .entry(FontFamily::Proportional)
-                .or_default()
-                .insert(1, "cjk_fallback".to_owned());
-            fonts
-                .families
-                .entry(FontFamily::Monospace)
-                .or_default()
-                .insert(1, "cjk_fallback".to_owned());
-            break;
-        }
-    }
     ctx.set_fonts(fonts);
 }
 
@@ -105,4 +80,83 @@ pub fn load_cover_texture(ctx: &egui::Context, jpg_bytes: &[u8]) -> Option<egui:
     let size = [img.width() as usize, img.height() as usize];
     let color_image = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
     Some(ctx.load_texture("rayquaza_cover", color_image, egui::TextureOptions::LINEAR))
+}
+
+pub fn load_window_icon(ico_bytes: &[u8]) -> Option<egui::IconData> {
+    let img = image::load_from_memory(ico_bytes).ok()?.to_rgba8();
+    let width = img.width();
+    let height = img.height();
+    Some(egui::IconData {
+        rgba: img.into_raw(),
+        width,
+        height,
+    })
+}
+
+pub fn build_wgpu_configuration(force_software: bool) -> WgpuConfiguration {
+    let mut cfg = WgpuConfiguration::default();
+    cfg.present_mode = wgpu::PresentMode::AutoVsync;
+
+    let backends = if cfg!(windows) {
+        // Use DirectX 12 exclusively on Windows so we never touch broken OpenGL ICDs;
+        // Microsoft Basic Render Driver (WARP) provides built-in CPU software fallback.
+        wgpu::Backends::DX12
+    } else {
+        wgpu::Backends::PRIMARY | wgpu::Backends::GL
+    };
+
+    cfg.wgpu_setup = WgpuSetup::CreateNew(WgpuSetupCreateNew {
+        instance_descriptor: wgpu::InstanceDescriptor {
+            backends,
+            flags: wgpu::InstanceFlags::from_build_config().with_env(),
+            backend_options: wgpu::BackendOptions::from_env_or_default(),
+            ..Default::default()
+        },
+        power_preference: if force_software {
+            wgpu::PowerPreference::None
+        } else {
+            wgpu::PowerPreference::LowPower
+        },
+        native_adapter_selector: Some(Arc::new(move |adapters, surface| {
+            let compatible: Vec<&wgpu::Adapter> = adapters
+                .iter()
+                .filter(|a| surface.map_or(true, |s| a.is_surface_supported(s)))
+                .collect();
+
+            let rank = |dt: wgpu::DeviceType| -> u8 {
+                if force_software {
+                    match dt {
+                        wgpu::DeviceType::Cpu => 0,
+                        wgpu::DeviceType::VirtualGpu => 1,
+                        wgpu::DeviceType::IntegratedGpu => 2,
+                        wgpu::DeviceType::DiscreteGpu => 3,
+                        wgpu::DeviceType::Other => 4,
+                    }
+                } else {
+                    match dt {
+                        wgpu::DeviceType::DiscreteGpu => 0,
+                        wgpu::DeviceType::IntegratedGpu => 1,
+                        wgpu::DeviceType::VirtualGpu => 2,
+                        wgpu::DeviceType::Cpu => 3,
+                        wgpu::DeviceType::Other => 4,
+                    }
+                }
+            };
+
+            compatible
+                .into_iter()
+                .min_by_key(|a| rank(a.get_info().device_type))
+                .cloned()
+                .ok_or_else(|| "找不到支援的顯示卡或 DirectX 12 WARP 軟體轉譯裝置".to_string())
+        })),
+        device_descriptor: Arc::new(|adapter| wgpu::DeviceDescriptor {
+            label: Some("cobblemon-ui"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::downlevel_defaults()
+                .using_resolution(adapter.limits()),
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            ..Default::default()
+        }),
+    });
+    cfg
 }

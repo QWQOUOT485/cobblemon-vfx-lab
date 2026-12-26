@@ -30,10 +30,11 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-const APP_VERSION: &str = "2.0.0";
-const USER_AGENT: &str = "CobblemonServerUpdater/2.0.0";
+const APP_VERSION: &str = "2.0.1";
+const USER_AGENT: &str = "CobblemonServerUpdater/2.0.1";
 const LOG_FILE_NAME: &str = "cobblemon-server-self-update.log";
 const COVER_JPG: &[u8] = include_bytes!("../../../assets/rayquaza_server_cover.jpg");
+const ICON_ICO: &[u8] = include_bytes!("../../../assets/rayquaza_server_icon.ico");
 
 #[derive(Clone)]
 struct LogLine {
@@ -980,7 +981,7 @@ impl eframe::App for ServerUpdaterApp {
                     Stroke::new(1.5_f32, theme::ACCENT_EMERALD),
                 );
 
-                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(22.0, 16.0))), |ui| {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(22.0, 16.0))), |ui| {
                     ui.horizontal(|ui| {
                         Frame::NONE
                             .fill(Color32::from_rgba_unmultiplied(16, 128, 92, 200))
@@ -1470,6 +1471,9 @@ fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let mut updated_from: Option<String> = None;
     let mut preview_out: Option<PathBuf> = None;
+    let mut force_software = std::env::var("COBBLEMON_SOFTWARE")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
 
     let mut i = 1;
     while i < args.len() {
@@ -1477,6 +1481,9 @@ fn main() -> eframe::Result<()> {
             "--version" => {
                 println!("{APP_VERSION}");
                 return Ok(());
+            }
+            "--software" => {
+                force_software = true;
             }
             "--self-update-verify-marker" if i + 1 < args.len() => {
                 let p = PathBuf::from(&args[i + 1]);
@@ -1520,12 +1527,19 @@ fn main() -> eframe::Result<()> {
         i += 1;
     }
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("方可夢伺服器更新器")
+        .with_inner_size([790.0, 635.0])
+        .with_min_inner_size([720.0, 560.0])
+        .with_resizable(true);
+    if let Some(icon) = theme::load_window_icon(ICON_ICO) {
+        viewport = viewport.with_icon(icon);
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("方可夢伺服器更新器")
-            .with_inner_size([790.0, 635.0])
-            .with_min_inner_size([720.0, 560.0])
-            .with_resizable(true),
+        viewport,
+        renderer: eframe::Renderer::Wgpu,
+        wgpu_options: theme::build_wgpu_configuration(force_software),
         ..Default::default()
     };
 

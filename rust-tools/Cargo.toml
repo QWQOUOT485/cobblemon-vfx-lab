@@ -22,12 +22,13 @@ rayon = "1"
 walkdir = "2"
 chrono = { version = "0.4", features = ["clock"] }
 anyhow = "1"
-sysinfo = "0.33"
+sysinfo = { version = "0.35", default-features = false, features = ["system"] }
 dirs = "6"
 clap = { version = "4", features = ["derive"] }
-eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
-egui = "0.31"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+eframe = { version = "0.33", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"] }
+egui = "0.33"
+wgpu = { version = "27", default-features = false }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "ico"] }
 rfd = "0.15"
 winresource = "0.1"
 cobblemon-core = { path = "crates/cobblemon-core" }
