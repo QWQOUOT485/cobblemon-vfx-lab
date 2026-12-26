@@ -1,0 +1,11 @@
+/*
+!/.gitignore
+!/README.md
+!/AGENTS.md
+!/docs/
+!/Wide/
+/Wide/*
+!/Wide/*.py
+!/Wide/requirements.txt
+!/Wide/review/
+!/Wide/release/
