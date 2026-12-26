@@ -7,10 +7,11 @@
 
 ## 0. 一鍵工具（推薦人類管理員使用）
 
-除了交給 AI 手動執行外，現在也可以直接下載或複製 **`CobblemonServerUpdater.exe`**（中文檔名：`方可夢伺服器更新器.exe`，v1.1.1，裂空座圖示與封面）：
+除了交給 AI 手動執行外，現在也可以直接下載或複製 **`CobblemonServerUpdater.exe`**（中文檔名：`方可夢伺服器更新器.exe`，v1.2.0，裂空座圖示與封面）：
 - 固定下載網址：`https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest/download/CobblemonServerUpdater.exe`
 - **開啟不會自動下載，也不會自動啟動伺服器**（請在同步完成後至 GSM 面板開服）。
 - **嚴格不覆蓋既有設定**：硬性保護 `server.properties`、`world/`、`ops.json`、`whitelist.json`、`banned-*.json`、`eula.txt`、`config/ftbessentials.snbt`、`defaultconfigs/ftbessentials-server.snbt`、`logs/`、`crash-reports/`、`backups/`、`*.bat`/`*.sh`、`server.jar`、`fabric-server-*.jar`、`showdown/`、自加模組，以及選用的 `server_updater_keep.txt`（可寫入欲鎖定的客製修補 `.jar`）；且預設勾選 **`保護既有設定檔 (config/)`**，永不覆蓋或刪除任何既有 `config/` 或 `defaultconfigs/` 檔案。
+- 內建 **`模組鎖定管理`** 視窗：所有官方補丁項目預設強制鎖定跟隨官方同步，若確需排除／自刪某個官方項目，必須通過連續 **3 次警告確認**才能解鎖寫入 `server_updater_keep.txt`；管理員自加的非官方模組會自動保留。
 - 內建 SHA-256 驗證、異動前自動備份、**還原上次備份**與 GSM 等級安全自更新（回滾）。
 
 ---
