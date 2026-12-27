@@ -1,6 +1,6 @@
 # 方可夢進化特效擴展模組（`cobblemon-evolution-vfx.jar`）
 
-[普通進化過場 Roadmap](evolution-cinematic/roadmap.md) · [Mega 鏡頭研究](evolution-cinematic/research.md) · [全螢幕衝擊規範](evolution-cinematic/direction.md)。下文描述已發佈的資源覆蓋機制。鏡頭與全畫面合成由另一個[測試用客戶端模組](evolution-cinematic/size-tests.md)負責。
+> 完整進化過場 Roadmap、鏡頭取景規格與實機對照圖片已移至本機工作區 `D:\寶可夢工作\07_規劃與規格\evolution-cinematic\`（全專案總覽見 `D:\寶可夢工作\ROADMAP.md`）。
 
 自整合包 **`v6.1FIX.8`** 起，所有自訂純視覺覆蓋特效改由獨立的 Fabric 客戶端模組 **`cobblemon-evolution-vfx.jar`**（Mod ID：`cobblemon_evolution_vfx`）統一承載與自動啟用；並自 **`v6.1FIX.10`** 起進一步整合 **Mega 進化（Wide Radiance）**與**噴射火焰（Inferno V4）**。
 

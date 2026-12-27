@@ -3,6 +3,9 @@
 !/README.md
 !/AGENTS.md
 !/docs/
+/docs/*
+!/docs/SERVER_AI_README.md
+!/docs/evolution-vfx-mod.md
 !/rust-tools/
 /rust-tools/target/
 !/BattleSync/
@@ -21,21 +24,11 @@
 /Wide/*
 !/Wide/*.py
 !/Wide/requirements.txt
-!/Wide/review/
-!/Wide/release/
 
 !/Inferno/
 /Inferno/*
 !/Inferno/*.java
 !/Inferno/*.py
-!/Inferno/SPEC.md
-!/Inferno/review/
-/Inferno/review/*
-!/Inferno/review/stage1.png
-!/Inferno/review/six.png
-!/Inferno/review/oblique.png
-!/Inferno/review/hit.png
-!/Inferno/review/Inferno.mp4
 
 !/CustomVfxMod/
 /CustomVfxMod/*
