@@ -2,7 +2,7 @@
 
 提供玩家**一鍵純補丁更新（保留鍵位與個人化設定）**、**伺服器更新器／跨平台 CLI 自動同步**，以及 **Mega 進化特效資源與開發文件**。
 
-**戰鬥同步研究**　[Roadmap](docs/battle-sync/roadmap.md) · [模組與資料包盤點](docs/battle-sync/research.md) · [同步框架提案](docs/battle-sync/design.md) · [實驗與驗收](docs/battle-sync/lab.md)
+**戰鬥同步研究**　[Roadmap](docs/battle-sync/roadmap.md) · [模組與資料包盤點](docs/battle-sync/research.md) · [同步框架提案](docs/battle-sync/design.md) · [實驗與驗收](docs/battle-sync/lab.md) · **[進化特效擴展模組](docs/evolution-vfx-mod.md)**
 
 > **靈感來源與致謝**：本開源專案的內容基於以下原作者於 Bilibili 的分享進行靈感發想與改編，請前往原影片支持原作者：
 > - **整合包靈感與基礎來自 **在职玩家JoStar**：https://www.bilibili.com/video/BV1WZUVzDEzV/
@@ -55,7 +55,7 @@ https://raw.githubusercontent.com/QWQOUOT485/lets-go-cobblemon-tech/main/docs/SE
 
 ## 3. Release 資產結構（極簡 4 檔，無散落 JSON）
 
-目前最新版本 **`v6.1FIX.6`**（雙包自動拆分架構）：
+目前最新版本 **`v6.1FIX.8`**（雙包自動拆分架構）：
 
 | 檔案 | 用途 |
 | --- | --- |
@@ -66,9 +66,11 @@ https://raw.githubusercontent.com/QWQOUOT485/lets-go-cobblemon-tech/main/docs/SE
 
 ---
 
-## 4. Mega 進化特效
+## 4. 進化特效（普通進化模組與 Mega 歷史資料）
 
-自整合包 `v6.1FIX.5` 起，Mega 進化特效已整合進 `san-cobblemon招式技能.jar`。使用整合包附帶的模組即可，無需另裝 Mega Eclipse Wide 資源包。若曾手動啟用舊版 Wide、Lustre 或 Radiance，請在資源包選單停用，避免舊資源覆蓋模組內建的特效。
+- **普通進化特效（Wide Pearl v3）**：自整合包 **`v6.1FIX.8`** 起改由獨立純客戶端模組 **`cobblemon-evolution-vfx.jar`**（**方可夢進化特效擴展**）以 `ALWAYS_ENABLED` 內建資源包自動載入，不修改 Cobblemon 本體 JAR（伺服器 **0 MB 免同步**）。
+  - 完整說明、**資源覆蓋優先權層級警告**與衝突排查腳本：請見 **[docs/evolution-vfx-mod.md](docs/evolution-vfx-mod.md)**。
+- **Mega 進化特效**：自整合包 `v6.1FIX.5` 起，Mega 進化特效已整合進 `san-cobblemon招式技能.jar`。使用整合包附帶的模組即可，無需另裝 Mega Eclipse Wide 資源包。若曾手動啟用舊版 Wide、Lustre 或 Radiance，請在資源包選單停用，避免舊資源覆蓋模組內建的特效。
 
 ### 歷史預覽與製作資料
 
