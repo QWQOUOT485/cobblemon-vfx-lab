@@ -164,16 +164,15 @@ pub mod personal {
             if item.is_empty() || seen.contains(&key) {
                 continue;
             }
-            if !key.starts_with("file/") {
-                continue;
-            }
-            let pack_name = &item[5..];
-            let keep = match version_dir {
-                None => true,
-                Some(vd) => {
-                    let p = vd.join("resourcepacks").join(pack_name);
-                    p.exists()
+            let keep = if key.starts_with("file/") {
+                let pack_name = &item[5..];
+                match version_dir {
+                    None => true,
+                    Some(vd) => vd.join("resourcepacks").join(pack_name).exists(),
                 }
+            } else {
+                // Preserve player-enabled built-in/mod resource packs (e.g. programmer_art, high_contrast, modid:pack)
+                true
             };
             if keep && seen.insert(key) {
                 merged.push(item);
@@ -208,6 +207,15 @@ pub mod personal {
     }
 
     pub fn import_old_settings(old_ver: &Path, new_ver: &Path) -> Result<usize> {
+        let old_canon = old_ver.canonicalize().unwrap_or_else(|_| old_ver.to_path_buf());
+        let new_canon = new_ver.canonicalize().unwrap_or_else(|_| new_ver.to_path_buf());
+        if old_canon == new_canon
+            || new_canon.starts_with(&old_canon)
+            || old_canon.starts_with(&new_canon)
+        {
+            anyhow::bail!("來源與目標不可為相同資料夾，或互為父子資料夾！");
+        }
+
         let mut count = 0usize;
 
         let old_opt = old_ver.join("options.txt");

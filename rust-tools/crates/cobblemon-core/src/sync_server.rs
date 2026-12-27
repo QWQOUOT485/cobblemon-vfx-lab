@@ -9,7 +9,7 @@ use crate::protection::server as srv_prot;
 use crate::schema::{
     DiffSummary, Manifest, RollbackManifest, ServerSyncState, ServerUserSettings, SyncActionItem,
 };
-use crate::zip_util::find_zip_entry_index;
+use crate::zip_util::build_zip_entry_index_map;
 use anyhow::{bail, Context, Result};
 use chrono::{Local, Utc};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -120,7 +120,8 @@ pub fn resolve_server_dir(selected_path: &Path) -> Option<PathBuf> {
 pub fn is_server_running(server_dir: &Path) -> bool {
     let norm = server_dir
         .to_string_lossy()
-        .trim_end_matches(&['\\', '/'][..])
+        .replace('\\', "/")
+        .trim_end_matches('/')
         .to_lowercase();
     if norm.is_empty() {
         return false;
@@ -136,14 +137,18 @@ pub fn is_server_running(server_dir: &Path) -> bool {
         let cmdline = proc_info
             .cmd()
             .iter()
-            .map(|s| s.to_string_lossy().to_lowercase())
+            .map(|s| s.to_string_lossy().replace('\\', "/").to_lowercase())
             .collect::<Vec<_>>()
             .join(" ");
         let exe = proc_info
             .exe()
-            .map(|p| p.to_string_lossy().to_lowercase())
+            .map(|p| p.to_string_lossy().replace('\\', "/").to_lowercase())
             .unwrap_or_default();
-        if cmdline.contains(&norm) || exe.contains(&norm) {
+        let cwd = proc_info
+            .cwd()
+            .map(|p| p.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase())
+            .unwrap_or_default();
+        if cmdline.contains(&norm) || exe.contains(&norm) || (!cwd.is_empty() && (cwd == norm || cwd.starts_with(&format!("{norm}/")))) {
             return true;
         }
     }
@@ -179,8 +184,17 @@ fn is_file_locked_exclusively(path: &Path) -> bool {
 
 #[cfg(not(windows))]
 fn is_file_locked_exclusively(path: &Path) -> bool {
-    // On Unix, Minecraft holds a flock/fcntl lock on session.lock; check via OpenOptions fallback
-    OpenOptions::new().read(true).write(true).open(path).is_err()
+    // On Unix, Minecraft holds an advisory lock (flock/fcntl) on session.lock.
+    match OpenOptions::new().read(true).write(true).open(path) {
+        Ok(file) => match file.try_lock() {
+            Ok(()) => {
+                let _ = file.unlock();
+                false
+            }
+            Err(_) => true,
+        },
+        Err(_) => true,
+    }
 }
 
 pub fn build_sync_plan_from_diffs(
@@ -369,6 +383,28 @@ pub fn build_sync_plan(
     protect_existing_configs: bool,
     user_agent: &str,
 ) -> Result<SyncPlan> {
+    // Fast path when already on the latest tag: fetch only the latest diff-summary.json
+    // instead of falling back to base_tag and re-fetching the entire release history.
+    if !installed_tag.is_empty() && installed_tag.eq_ignore_ascii_case(&manifest.tag) {
+        let raw = fetch_diff_summary_json(&manifest.tag, user_agent, 25)?;
+        let diff: DiffSummary = serde_json::from_str(&raw)
+            .with_context(|| format!("無法解析 diff-summary.json ({})", manifest.tag))?;
+        let notes = if !manifest.release_notes.trim().is_empty() {
+            vec![format!("【{}】\n{}", manifest.tag, manifest.release_notes)]
+        } else {
+            Vec::new()
+        };
+        return build_sync_plan_from_diffs(
+            installed_tag,
+            &manifest.tag,
+            &manifest.version_name,
+            &[diff],
+            notes,
+            server_dir,
+            protect_existing_configs,
+        );
+    }
+
     let from_tag = if !installed_tag.is_empty() {
         installed_tag
     } else {
@@ -580,18 +616,21 @@ where
             "套用中".to_string(),
             880,
         );
-        let mut open_zips: HashMap<String, ZipArchive<File>> = HashMap::new();
+        let mut open_zips: HashMap<String, (ZipArchive<File>, HashMap<String, usize>)> = HashMap::new();
         for (k, path) in local_zip_map {
             let f = File::open(path)?;
-            open_zips.insert(k.to_lowercase(), ZipArchive::new(f)?);
+            let mut za = ZipArchive::new(f)?;
+            let index_map = build_zip_entry_index_map(&mut za);
+            open_zips.insert(k.to_lowercase(), (za, index_map));
         }
 
         for it in &plan.needed_apply {
             let key = it.source_patch.to_lowercase();
-            let Some(za) = open_zips.get_mut(&key) else {
+            let Some((za, index_map)) = open_zips.get_mut(&key) else {
                 bail!("找不到對應補丁封存檔：{}", it.source_patch);
             };
-            let Some(entry_idx) = find_zip_entry_index(za, &it.path) else {
+            let entry_key = it.path.replace('\\', "/").trim_start_matches('/').to_lowercase();
+            let Some(&entry_idx) = index_map.get(&entry_key) else {
                 bail!("補丁 {} 內找不到檔案：{}", it.source_patch, it.path);
             };
             let mut entry = za.by_index(entry_idx)?;

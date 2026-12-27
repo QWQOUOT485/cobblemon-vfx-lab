@@ -87,6 +87,7 @@ struct UpdaterApp {
     last_notes_key: String,
     show_self_update_modal: bool,
     show_self_update_before_action: bool,
+    show_reapply_confirm: bool,
     error_popup: Option<String>,
     info_popup: Option<(String, String)>,
     tx: Sender<WorkerMsg>,
@@ -151,6 +152,7 @@ impl UpdaterApp {
             last_notes_key: String::new(),
             show_self_update_modal: false,
             show_self_update_before_action: false,
+            show_reapply_confirm: false,
             error_popup: None,
             info_popup: None,
             tx,
@@ -249,13 +251,15 @@ impl UpdaterApp {
             ));
             return;
         };
-        if let Some(m) = self.latest_manifest.clone() {
-            let mut st = load_updater_state(&ver_dir);
-            if !st.installed_tag.eq_ignore_ascii_case(&m.tag) {
-                st.installed_tag = m.tag;
-                st.installed_version_name = m.version_name;
-                let _ = save_updater_state(&ver_dir, &mut st);
-                self.refresh_version_labels();
+        if self.is_up_to_date {
+            if let Some(m) = self.latest_manifest.clone() {
+                let mut st = load_updater_state(&ver_dir);
+                if !st.installed_tag.eq_ignore_ascii_case(&m.tag) {
+                    st.installed_tag = m.tag;
+                    st.installed_version_name = m.version_name;
+                    let _ = save_updater_state(&ver_dir, &mut st);
+                    self.refresh_version_labels();
+                }
             }
         }
         match find_pcl_exe(&ver_dir) {
@@ -743,6 +747,7 @@ impl UpdaterApp {
                     is_manual,
                 } => {
                     self.is_busy = false;
+                    self.can_offline_launch = false;
                     let has_upd = self_update.has_update;
                     let latest_v = self_update.latest_version.clone();
                     let expected_sz = self_update.expected_size;
@@ -912,6 +917,8 @@ impl eframe::App for UpdaterApp {
                 self.error_popup = None;
             } else if self.info_popup.is_some() {
                 self.info_popup = None;
+            } else if self.show_reapply_confirm {
+                self.show_reapply_confirm = false;
             } else if self.show_self_update_modal {
                 self.show_self_update_modal = false;
             }
@@ -1242,7 +1249,7 @@ impl eframe::App for UpdaterApp {
                     let re_btn = egui::Button::new(RichText::new("重新套用補丁").size(12.5))
                         .min_size(Vec2::new(112.0, 38.0));
                     if ui.add_enabled(!self.is_busy && self.version_dir.is_some(), re_btn).clicked() {
-                        self.spawn_update_pipeline(ctx.clone(), true);
+                        self.show_reapply_confirm = true;
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1296,6 +1303,33 @@ impl eframe::App for UpdaterApp {
                         }
                         if ui.button("取消").clicked() {
                             self.show_self_update_modal = false;
+                        }
+                    });
+                });
+        }
+
+        if self.show_reapply_confirm {
+            egui::Window::new("確認重新套用補丁")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.set_max_width(420.0);
+                    ui.label("確定要從基準版本重新下載並套用完整補丁鏈嗎？");
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("僅建議在檔案損毀或手動誤刪官方模組時使用；個人鍵位、光影、地圖與自加模組仍會保留。")
+                            .size(12.0)
+                            .color(theme::TEXT_SECONDARY),
+                    );
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(RichText::new("取消").strong()).clicked() {
+                            self.show_reapply_confirm = false;
+                        }
+                        if ui.button(RichText::new("確定重新套用").color(theme::ACCENT_AMBER)).clicked() {
+                            self.show_reapply_confirm = false;
+                            self.spawn_update_pipeline(ctx.clone(), true);
                         }
                     });
                 });

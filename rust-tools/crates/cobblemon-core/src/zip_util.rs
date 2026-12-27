@@ -95,6 +95,24 @@ pub fn build_patch_zip(work_dir: &Path, rel_paths: &[String], out_zip: &Path) ->
     Ok(sz)
 }
 
+/// Builds a lowercase slash-normalized entry lookup map for O(1) archive extraction.
+pub fn build_zip_entry_index_map<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+) -> std::collections::HashMap<String, usize> {
+    let mut map = std::collections::HashMap::with_capacity(archive.len());
+    for i in 0..archive.len() {
+        if let Ok(entry) = archive.by_index(i) {
+            let name = entry
+                .name()
+                .replace('\\', "/")
+                .trim_start_matches('/')
+                .to_lowercase();
+            map.insert(name, i);
+        }
+    }
+    map
+}
+
 /// Finds an archive entry index matching `rel_path` (slash-normalized, case-insensitive).
 pub fn find_zip_entry_index<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,

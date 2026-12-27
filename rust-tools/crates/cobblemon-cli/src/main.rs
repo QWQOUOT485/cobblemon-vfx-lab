@@ -86,7 +86,7 @@ enum Commands {
     ServerCheck {
         #[arg(long)]
         server_dir: PathBuf,
-        #[arg(long, default_value_t = true)]
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         protect_configs: bool,
         #[arg(long)]
         json: bool,
@@ -95,7 +95,7 @@ enum Commands {
     ServerSync {
         #[arg(long)]
         server_dir: PathBuf,
-        #[arg(long, default_value_t = true)]
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         protect_configs: bool,
         #[arg(long)]
         skip_running_check: bool,

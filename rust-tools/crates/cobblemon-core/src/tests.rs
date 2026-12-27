@@ -302,3 +302,46 @@ fn test_self_update_check_and_validation() {
     let chk_same = check_self_update(Some(&info), &exe, "3.0.0");
     assert!(!chk_same.has_update);
 }
+
+#[test]
+fn test_import_old_settings_rejects_same_and_nested_dirs() {
+    let parent = tempdir().unwrap();
+    let child = parent.path().join("sub");
+    std::fs::create_dir_all(&child).unwrap();
+    assert!(personal::import_old_settings(parent.path(), parent.path()).is_err());
+    assert!(personal::import_old_settings(parent.path(), &child).is_err());
+    assert!(personal::import_old_settings(&child, parent.path()).is_err());
+}
+
+#[test]
+fn test_options_txt_preserves_builtin_and_mod_packs() {
+    let old = "resourcePacks:[\"vanilla\",\"programmer_art\",\"modid:cool_pack\"]\r\n";
+    let new = "resourcePacks:[\"vanilla\",\"fabric\"]\r\n";
+    let merged = personal::merge_options_txt_content(old, new, None);
+    assert!(merged.contains("\"programmer_art\""));
+    assert!(merged.contains("\"modid:cool_pack\""));
+    assert!(merged.contains("\"fabric\""));
+}
+
+#[test]
+fn test_zip_entry_index_map_case_insensitive() {
+    let dir = tempdir().unwrap();
+    let zp = dir.path().join("t.zip");
+    {
+        let f = std::fs::File::create(&zp).unwrap();
+        let mut zw = ZipWriter::new(f);
+        zw.start_file("mods/MyMod.JAR", SimpleFileOptions::default()).unwrap();
+        zw.write_all(b"abc").unwrap();
+        zw.finish().unwrap();
+    }
+    let f = std::fs::File::open(&zp).unwrap();
+    let mut za = zip::ZipArchive::new(f).unwrap();
+    let map = crate::zip_util::build_zip_entry_index_map(&mut za);
+    assert_eq!(map.get("mods/mymod.jar"), Some(&0));
+}
+
+#[test]
+fn test_release_download_base_url_for_custom_repo() {
+    let u = crate::release_download_base_url_for_repo("alice/custom-repo", "v1.2.3");
+    assert_eq!(u, "https://github.com/alice/custom-repo/releases/download/v1.2.3");
+}

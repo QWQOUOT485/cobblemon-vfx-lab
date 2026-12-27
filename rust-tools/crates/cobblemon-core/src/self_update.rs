@@ -209,10 +209,13 @@ pub fn cleanup_stale_artifacts(current_exe: &Path, app_tag: &str) {
     let new_f = current_exe.with_extension("exe.new");
     let _ = std::fs::remove_file(bak);
     let _ = std::fs::remove_file(new_f);
-    // Also remove literal `<exe>.bak`
+    // Also remove literal `<exe>.bak` and `<exe>.new`
     let mut lit_bak = current_exe.as_os_str().to_os_string();
     lit_bak.push(".bak");
     let _ = std::fs::remove_file(PathBuf::from(lit_bak));
+    let mut lit_new = current_exe.as_os_str().to_os_string();
+    lit_new.push(".new");
+    let _ = std::fs::remove_file(PathBuf::from(lit_new));
 
     let root = get_updates_root_dir(app_tag);
     if let Ok(entries) = std::fs::read_dir(&root) {

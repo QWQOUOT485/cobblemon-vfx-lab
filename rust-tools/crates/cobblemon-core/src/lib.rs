@@ -33,9 +33,14 @@ pub fn metadata_zip_url_for_tag(tag: &str) -> String {
     )
 }
 
-pub fn release_download_base_url(tag: &str) -> String {
+pub fn release_download_base_url_for_repo(repo: &str, tag: &str) -> String {
     format!(
         "https://github.com/{}/releases/download/{}",
-        REPO_SLUG, tag
+        repo.trim().trim_matches('/'),
+        tag
     )
+}
+
+pub fn release_download_base_url(tag: &str) -> String {
+    release_download_base_url_for_repo(REPO_SLUG, tag)
 }

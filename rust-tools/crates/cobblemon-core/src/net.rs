@@ -32,10 +32,23 @@ pub fn fresh_url(url: &str) -> String {
 pub fn build_client(user_agent: &str, timeout_secs: u64) -> Result<Client> {
     Client::builder()
         .user_agent(user_agent)
+        .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(timeout_secs))
         .redirect(reqwest::redirect::Policy::limited(10))
         .build()
         .context("建立 HTTPS 連線用戶端失敗")
+}
+
+/// Download client with a fast connect timeout and a generous 30-minute transfer timeout
+/// so slow connections can finish large patches without being cut off at 120 seconds.
+pub fn build_download_client(user_agent: &str) -> Result<Client> {
+    Client::builder()
+        .user_agent(user_agent)
+        .connect_timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(1800))
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .build()
+        .context("建立 HTTPS 下載用戶端失敗")
 }
 
 #[derive(Debug)]
@@ -187,7 +200,7 @@ where
             .unwrap_or("tmp")
     ));
 
-    let client = build_client(user_agent, 120)?;
+    let client = build_download_client(user_agent)?;
     let mut last_err: Option<anyhow::Error> = None;
 
     for attempt in 1..=3 {

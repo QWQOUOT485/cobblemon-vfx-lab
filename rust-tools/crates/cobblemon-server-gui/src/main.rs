@@ -966,10 +966,16 @@ impl ServerUpdaterApp {
                                 let kl = k.to_lowercase();
                                 kl != target_lower && kl != leaf_lower
                             });
-                            if let Some(ref sd) = self.server_dir {
-                                let _ = srv_prot::save_custom_keep_list(sd, &self.mod_lock_keep);
+                            if let Some(sd) = self.server_dir.clone() {
+                                if let Err(e) = srv_prot::save_custom_keep_list(&sd, &self.mod_lock_keep) {
+                                    let msg = format!("寫入 server_updater_keep.txt 失敗：{e}");
+                                    self.push_log(msg.clone(), theme::ACCENT_RED, true);
+                                    self.error_popup = Some(msg);
+                                    self.mod_lock_keep = srv_prot::load_custom_keep_list(&sd);
+                                } else {
+                                    self.mod_lock_dirty = true;
+                                }
                             }
-                            self.mod_lock_dirty = true;
                             self.reload_mod_lock_rows();
                         }
                     }
@@ -1067,10 +1073,16 @@ impl ServerUpdaterApp {
                     });
                 } else {
                     self.mod_lock_keep.insert(state.rel_path.clone());
-                    if let Some(ref sd) = self.server_dir {
-                        let _ = srv_prot::save_custom_keep_list(sd, &self.mod_lock_keep);
+                    if let Some(sd) = self.server_dir.clone() {
+                        if let Err(e) = srv_prot::save_custom_keep_list(&sd, &self.mod_lock_keep) {
+                            let msg = format!("寫入 server_updater_keep.txt 失敗：{e}");
+                            self.push_log(msg.clone(), theme::ACCENT_RED, true);
+                            self.error_popup = Some(msg);
+                            self.mod_lock_keep = srv_prot::load_custom_keep_list(&sd);
+                        } else {
+                            self.mod_lock_dirty = true;
+                        }
                     }
-                    self.mod_lock_dirty = true;
                     self.triple_unlock = None;
                     self.reload_mod_lock_rows();
                 }
@@ -1500,10 +1512,16 @@ impl eframe::App for ServerUpdaterApp {
                         if ui.button(RichText::new("確定全部恢復鎖定").color(theme::ACCENT_AMBER)).clicked() {
                             self.show_relock_all_confirm = false;
                             self.mod_lock_keep.clear();
-                            if let Some(ref sd) = self.server_dir {
-                                let _ = srv_prot::save_custom_keep_list(sd, &self.mod_lock_keep);
+                            if let Some(sd) = self.server_dir.clone() {
+                                if let Err(e) = srv_prot::save_custom_keep_list(&sd, &self.mod_lock_keep) {
+                                    let msg = format!("寫入 server_updater_keep.txt 失敗：{e}");
+                                    self.push_log(msg.clone(), theme::ACCENT_RED, true);
+                                    self.error_popup = Some(msg);
+                                    self.mod_lock_keep = srv_prot::load_custom_keep_list(&sd);
+                                } else {
+                                    self.mod_lock_dirty = true;
+                                }
                             }
-                            self.mod_lock_dirty = true;
                             self.reload_mod_lock_rows();
                         }
                     });

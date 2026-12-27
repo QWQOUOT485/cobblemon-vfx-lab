@@ -4,7 +4,7 @@ use cobblemon_core::classify::{classify_file_for_sync, get_diff_group, is_exclud
 use cobblemon_core::hash::{build_file_index_parallel, compute_sha256};
 use cobblemon_core::path_safety::{normalize_safe_rel_path, strip_bom, write_text_utf8_no_bom};
 use cobblemon_core::protection::server::DEFAULT_PROTECTED_SERVER_PATHS;
-use cobblemon_core::release_download_base_url;
+use cobblemon_core::release_download_base_url_for_repo;
 use cobblemon_core::schema::{
     DiffPatchMeta, DiffSummary, FileIndex, FileIndexEntry, Manifest, PatchInfo, ServerActions,
     SyncActionItem, UpdaterExeInfo,
@@ -336,6 +336,29 @@ fn build_server_sync_markdown(
     sb
 }
 
+fn remove_index_key_ci(map: &mut FileIndex, rel: &str) -> bool {
+    let target = rel.to_lowercase();
+    let matches: Vec<String> = map
+        .keys()
+        .filter(|k| k.to_lowercase() == target)
+        .cloned()
+        .collect();
+    let removed = !matches.is_empty();
+    for k in matches {
+        map.remove(&k);
+    }
+    removed
+}
+
+fn get_index_entry_ci<'a>(map: &'a FileIndex, rel: &str) -> Option<&'a FileIndexEntry> {
+    let target = rel.to_lowercase();
+    map.get(rel).or_else(|| {
+        map.iter()
+            .find(|(k, _)| k.to_lowercase() == target)
+            .map(|(_, v)| v)
+    })
+}
+
 fn upload_with_retry(tag: &str, file_path: &Path, repo: &str) -> Result<()> {
     for attempt in 1..=3 {
         let sz_mb = std::fs::metadata(file_path)?.len() as f64 / (1024.0 * 1024.0);
@@ -465,14 +488,17 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
             std::fs::copy(&local_path, &dst)?;
             let sz = std::fs::metadata(&dst)?.len();
             let sha = compute_sha256(&dst)?;
+            remove_index_key_ci(&mut idx_map, &rel);
             idx_map.insert(rel.clone(), FileIndexEntry { sha256: sha, size: sz });
             println!("  + Overlay: {rel} ({:.2} MB)", sz as f64 / (1024.0 * 1024.0));
         }
 
         for del_raw in &opts.delete_rel_paths {
             let del_rel = normalize_safe_rel_path(del_raw)?;
-            if idx_map.remove(&del_rel).is_some() {
+            if remove_index_key_ci(&mut idx_map, &del_rel) {
                 println!("  - Delete: {del_rel}");
+            } else {
+                println!("  ⚠️  警告：基準索引 ({prev_tag}) 中找不到要刪除的路徑：{del_rel}");
             }
         }
         file_index = idx_map;
@@ -565,7 +591,7 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
         }
     };
 
-    let base_url = release_download_base_url(&tag);
+    let base_url = release_download_base_url_for_repo(&opts.repo, &tag);
     let client_patch_name = format!("patch-client-{prev_tag}-to-{tag}.zip");
     let server_patch_name = format!("patch-server-{prev_tag}-to-{tag}.zip");
     let mut files_to_upload: Vec<PathBuf> = Vec::new();
@@ -648,8 +674,7 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
         let (rel, local_path, _) = resolve_overlay_mapping(spec, &products_root)?;
         let sz = std::fs::metadata(&local_path)?.len();
         let sha = compute_sha256(&local_path)?;
-        let is_dup = prev_index
-            .get(&rel)
+        let is_dup = get_index_entry_ci(&prev_index, &rel)
             .map(|old| old.sha256.eq_ignore_ascii_case(&sha))
             .unwrap_or(false);
         if is_dup {
