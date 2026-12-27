@@ -1,5 +1,7 @@
 # Mega Eclipse Wide Lustre
 
+本頁記錄 Mega 的粒子素材。整合包內的鏡頭、階段同步與普通進化差異請看[過場研究](evolution-cinematic/research.md)。
+
 > 自整合包 `v6.1FIX.5` 起，Mega 進化特效已內建於 `san-cobblemon招式技能.jar`。本頁保留獨立資源包時期的時間軸與預覽，遊戲內無需額外啟用舊資源包。
 
 美術基準為使用者選定的 [Wide 原版影片](../Wide/archive/wide-v1/04-preview.mp4)。原片 9 秒，每秒 60 幀，左側是白天低視角，右側是夜間高視角。[檢視逐幀對照](../Wide/archive/wide-v1/06-review.png)。原包 SHA-256 為 `28B6A0B1FAD0F7685658460599D77ADC8466ADD725438D40D7BF73CAD396FAF0`。

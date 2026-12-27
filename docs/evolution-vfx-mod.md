@@ -1,5 +1,7 @@
 # 方可夢進化特效擴展模組（`cobblemon-evolution-vfx.jar`）
 
+[普通進化過場 Roadmap](evolution-cinematic/roadmap.md) · [Mega 鏡頭研究](evolution-cinematic/research.md) · [全螢幕衝擊規範](evolution-cinematic/direction.md)。下文描述已發佈的資源覆蓋機制。鏡頭與全畫面合成由另一個[測試用客戶端模組](evolution-cinematic/size-tests.md)負責。
+
 自整合包 **`v6.1FIX.8`** 起，所有自訂純視覺覆蓋特效改由獨立的 Fabric 客戶端模組 **`cobblemon-evolution-vfx.jar`**（Mod ID：`cobblemon_evolution_vfx`）統一承載與自動啟用。
 
 ## 1. 模組總覽

@@ -68,6 +68,8 @@ https://raw.githubusercontent.com/QWQOUOT485/lets-go-cobblemon-tech/main/docs/SE
 
 ## 4. 進化特效（普通進化模組與 Mega 歷史資料）
 
+**普通進化過場（隔離測試版）**　[大型寶可夢實測與逐幀對照](docs/evolution-cinematic/size-tests.md) · [分鏡與全螢幕黑白衝擊](docs/evolution-cinematic/direction.md) · [Mega 模組研究](docs/evolution-cinematic/research.md) · [Roadmap](docs/evolution-cinematic/roadmap.md)
+
 - **普通進化特效（Wide Pearl v3）**：自整合包 **`v6.1FIX.8`** 起改由獨立純客戶端模組 **`cobblemon-evolution-vfx.jar`**（**方可夢進化特效擴展**）以 `ALWAYS_ENABLED` 內建資源包自動載入，不修改 Cobblemon 本體 JAR（伺服器 **0 MB 免同步**）。
   - 完整說明、**資源覆蓋優先權層級警告**與衝突排查腳本：請見 **[docs/evolution-vfx-mod.md](docs/evolution-vfx-mod.md)**。
 - **Mega 進化特效**：自整合包 `v6.1FIX.5` 起，Mega 進化特效已整合進 `san-cobblemon招式技能.jar`。使用整合包附帶的模組即可，無需另裝 Mega Eclipse Wide 資源包。若曾手動啟用舊版 Wide、Lustre 或 Radiance，請在資源包選單停用，避免舊資源覆蓋模組內建的特效。
