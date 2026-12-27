@@ -1,0 +1,243 @@
+{
+  "format_version": "1.10.0",
+  "particle_effect": {
+    "components": {
+      "cobblemon:emitter_space": {
+        "scaling": "entity"
+      },
+      "minecraft:emitter_lifetime_events": {
+        "creation_event": "event_sparkle",
+        "timeline": {
+          "0.2": "event_evo_wide_seal",
+          "0.35": "event_evo_wide_mote",
+          "0.65": "event_evo_wide_springs",
+          "2.00": "event_buildup",
+          "2.87": "event_evo_wide_dawn",
+          "3.0": "event_evo_wide_pull",
+          "5.00": [
+            "event_obscuring",
+            "event_evo_wide_edge"
+          ],
+          "5.01": "event_color_godrays",
+          "5.10": "event_godrays",
+          "5.12": "event_evo_wide_corona",
+          "6.00": "event_flyingsparkles",
+          "7.00": "event_bigsparkle",
+          "7.45": "event_evo_wide_edge2",
+          "7.57": "event_evo_wide_surge",
+          "8.6": "event_evo_wide_halo",
+          "9.58": "event_implode",
+          "9.933333": "event_evo_wide_impact",
+          "10.00": [
+            "event_smokeburst",
+            "event_evo_wide_shock"
+          ],
+          "10.01": "event_sparkleburst",
+          "10.02": "event_sparklefetti",
+          "10.15": "event_evo_wide_wisps",
+          "10.23": "event_evo_wide_after"
+        }
+      },
+      "minecraft:emitter_lifetime_once": {
+        "active_time": 12
+      },
+      "minecraft:emitter_local_space": {
+        "position": true,
+        "rotation": true
+      },
+      "minecraft:emitter_rate_instant": {
+        "num_particles": 1
+      },
+      "minecraft:emitter_shape_point": {
+        "offset": [
+          0,
+          1,
+          0
+        ]
+      },
+      "minecraft:particle_appearance_billboard": {
+        "facing_camera_mode": "rotate_xyz",
+        "size": [
+          0.2,
+          0.2
+        ],
+        "uv": {
+          "texture_height": 32,
+          "texture_width": 8,
+          "uv": [
+            0,
+            0
+          ],
+          "uv_size": [
+            1,
+            1
+          ]
+        }
+      },
+      "minecraft:particle_initial_speed": 0,
+      "minecraft:particle_lifetime_expression": {
+        "expiration_expression": 1
+      },
+      "minecraft:particle_motion_dynamic": {}
+    },
+    "description": {
+      "basic_render_parameters": {
+        "material": "particles_alpha",
+        "texture": "textures/particles/invisible"
+      },
+      "identifier": "cobblemon:evo_particles"
+    },
+    "events": {
+      "event_bigsparkle": {
+        "particle_effect": {
+          "effect": "cobblemon:evo_bigsparkle",
+          "type": "emitter_bound"
+        }
+      },
+      "event_buildup": {
+        "particle_effect": {
+          "effect": "cobblemon:evo_buildup",
+          "type": "emitter_bound"
+        }
+      },
+      "event_color_godrays": {
+        "particle_effect": {
+          "effect": "cobblemon:evo_godrays_small",
+          "type": "emitter_bound"
+        }
+      },
+      "event_flyingsparkles": {
+        "particle_effect": {
+          "effect": "cobblemon:evo_flyingsparkles",
+          "type": "emitter_bound"
+        }
+      },
+      "event_godrays": {
+        "particle_effect": {
+          "effect": "cobblemon:evo_godrays",
+          "type": "emitter_bound"
+        }
+      },
+      "event_implode": {
+        "particle_effect": {
+          "effect": "cobblemon:evo_implode",
+          "type": "emitter_bound"
+        }
+      },
+      "event_obscuring": {
+        "particle_effect": {
+          "effect": "cobblemon:evo_obscuring",
+          "type": "emitter_bound"
+        }
+      },
+      "event_smokeburst": {
+        "particle_effect": {
+          "effect": "cobblemon:evo_smokeburst",
+          "type": "particle"
+        }
+      },
+      "event_sparkle": {
+        "particle_effect": {
+          "effect": "cobblemon:evo_sparkle",
+          "type": "emitter_bound"
+        }
+      },
+      "event_sparkleburst": {
+        "particle_effect": {
+          "effect": "cobblemon:evo_sparkleburst",
+          "type": "emitter_bound"
+        }
+      },
+      "event_sparklefetti": {
+        "particle_effect": {
+          "effect": "cobblemon:evo_sparklefetti",
+          "type": "emitter_bound"
+        }
+      },
+      "event_evo_wide_mote": {
+        "particle_effect": {
+          "effect": "cobblemon:evo_wide_mote",
+          "type": "emitter_bound"
+        }
+      },
+      "event_evo_wide_springs": {
+        "particle_effect": {
+          "effect": "cobblemon:evo_wide_springs",
+          "type": "emitter_bound"
+        }
+      },
+      "event_evo_wide_dawn": {
+        "particle_effect": {
+          "effect": "cobblemon:evo_wide_dawn",
+          "type": "emitter_bound"
+        }
+      },
+      "event_evo_wide_corona": {
+        "particle_effect": {
+          "effect": "cobblemon:evo_wide_corona",
+          "type": "emitter_bound"
+        }
+      },
+      "event_evo_wide_surge": {
+        "particle_effect": {
+          "effect": "cobblemon:evo_wide_surge",
+          "type": "emitter_bound"
+        }
+      },
+      "event_evo_wide_after": {
+        "particle_effect": {
+          "effect": "cobblemon:evo_wide_after",
+          "type": "emitter_bound"
+        }
+      },
+      "event_evo_wide_seal": {
+        "particle_effect": {
+          "effect": "cobblemon:evo_wide_seal",
+          "type": "emitter_bound"
+        }
+      },
+      "event_evo_wide_pull": {
+        "particle_effect": {
+          "effect": "cobblemon:evo_wide_pull",
+          "type": "emitter_bound"
+        }
+      },
+      "event_evo_wide_edge": {
+        "particle_effect": {
+          "effect": "cobblemon:evo_wide_edge",
+          "type": "emitter_bound"
+        }
+      },
+      "event_evo_wide_edge2": {
+        "particle_effect": {
+          "effect": "cobblemon:evo_wide_edge2",
+          "type": "emitter_bound"
+        }
+      },
+      "event_evo_wide_halo": {
+        "particle_effect": {
+          "effect": "cobblemon:evo_wide_halo",
+          "type": "emitter_bound"
+        }
+      },
+      "event_evo_wide_impact": {
+        "particle_effect": {
+          "effect": "cobblemon:evo_wide_impact",
+          "type": "emitter_bound"
+        }
+      },
+      "event_evo_wide_shock": {
+        "particle_effect": {
+          "effect": "cobblemon:evo_wide_shock",
+          "type": "emitter_bound"
+        }
+      },
+      "event_evo_wide_wisps": {
+        "particle_effect": {
+          "effect": "cobblemon:evo_wide_wisps",
+          "type": "emitter_bound"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "cobblemon_evolution_vfx",
+  "version": "1.0.0",
+  "name": "方可夢進化特效擴展",
+  "description": "為 Cobblemon 提供高優先權的進化特效覆蓋包（Wide Pearl v3），以 Fabric ALWAYS_ENABLED 內建資源包自動載入，不修改 Cobblemon 本體 JAR。",
+  "authors": [
+    "QWQOUOT485"
+  ],
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.cobblemonvfx.EvolutionVfxClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "1.21.1",
+    "java": ">=21",
+    "fabric-api": "*",
+    "cobblemon": "*"
+  }
+}
