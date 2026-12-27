@@ -1,0 +1,14 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "compatibilityLevel": "JAVA_21",
+  "package": "com.cobblemonmegalimit.mixin",
+  "plugin": "com.cobblemonmegalimit.MegaLimitMixinPlugin",
+  "mixins": [
+    "MegaGimmickMixin",
+    "ShowdownPatcherMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

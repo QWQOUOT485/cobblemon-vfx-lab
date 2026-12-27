@@ -43,3 +43,10 @@
 /CustomVfxMod/cinema/local/
 /CustomVfxMod/cinema/__pycache__/
 /CustomVfxMod/backups/
+
+!/MegaLimitMod/
+/MegaLimitMod/*
+!/MegaLimitMod/README.md
+!/MegaLimitMod/build.ps1
+!/MegaLimitMod/src/
+!/MegaLimitMod/stubs/

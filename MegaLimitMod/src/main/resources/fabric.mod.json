@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "cobblemon_mega_limit",
+  "version": "1.0.0",
+  "name": "方可夢 Mega 上限擴充 (3 隻)",
+  "description": "Raises Mega Evolution limit to 3 per battle (Showdown) and 3 outside battle (Mega Showdown), configurable via config/cobblemon-mega-limit.properties.",
+  "authors": ["lets-go-cobblemon-tech"],
+  "environment": "*",
+  "mixins": [
+    "cobblemon-mega-limit.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.1"
+  },
+  "suggests": {
+    "mega_showdown": "*"
+  }
+}
