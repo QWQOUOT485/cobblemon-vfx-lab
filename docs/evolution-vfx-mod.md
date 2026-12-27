@@ -2,19 +2,19 @@
 
 [普通進化過場 Roadmap](evolution-cinematic/roadmap.md) · [Mega 鏡頭研究](evolution-cinematic/research.md) · [全螢幕衝擊規範](evolution-cinematic/direction.md)。下文描述已發佈的資源覆蓋機制。鏡頭與全畫面合成由另一個[測試用客戶端模組](evolution-cinematic/size-tests.md)負責。
 
-自整合包 **`v6.1FIX.8`** 起，所有自訂純視覺覆蓋特效改由獨立的 Fabric 客戶端模組 **`cobblemon-evolution-vfx.jar`**（Mod ID：`cobblemon_evolution_vfx`）統一承載與自動啟用。
+自整合包 **`v6.1FIX.8`** 起，所有自訂純視覺覆蓋特效改由獨立的 Fabric 客戶端模組 **`cobblemon-evolution-vfx.jar`**（Mod ID：`cobblemon_evolution_vfx`）統一承載與自動啟用；並自 **`v6.1FIX.10`** 起進一步整合 **Mega 進化（Wide Radiance）**與**噴射火焰（Inferno V4）**。
 
 ## 1. 模組總覽
 
 | 項目 | 說明 |
 | --- | --- |
-| 檔案名稱 | `mods/cobblemon-evolution-vfx.jar`（約 2.18 MB） |
+| 檔案名稱 | `mods/cobblemon-evolution-vfx.jar`（約 2.59 MB） |
 | Mod ID / 顯示名稱 | `cobblemon_evolution_vfx` / **方可夢進化特效擴展** |
-| 版本 / 執行環境 | `1.0.0` / `environment: "client"`（純客戶端，伺服器 **0 MB 免同步、免停服**） |
-| 載入機制 | `ResourceManagerHelper.registerBuiltinResourcePack(..., ResourcePackActivationType.ALWAYS_ENABLED)` |
+| 版本 / 執行環境 | **`1.3.0`** / `environment: "client"`（純客戶端，伺服器 **0 MB 免同步、免停服**） |
+| 載入機制 | `ResourceManagerHelper.registerBuiltinResourcePack(..., ResourcePackActivationType.ALWAYS_ENABLED)` ＋ `pearl.mixins.json` ＋ `inferno.mixins.json` |
 | 內建資源包 | `cobblemon_evolution_vfx:evolution_vfx`（免玩家手動勾選，啟動自動生效） |
-| 原始碼與建置 | [`CustomVfxMod/`](../CustomVfxMod/)（含 [README.md](../CustomVfxMod/README.md) 與 `build.ps1`） |
-| 目前收錄內容 | **普通進化 Wide Pearl v3**（共 26 個 `assets/cobblemon/` 粒子 JSON 與貼圖檔） |
+| 原始碼與建置 | [`CustomVfxMod/`](../CustomVfxMod/)（含 [README.md](../CustomVfxMod/README.md)、`build.ps1`、`merge_vfx.ps1`、`cinema/`、`inferno-src/`） |
+| 目前收錄內容 | **普通進化 Wide Pearl v4 + Cinema**、**Mega 進化 Wide Radiance**（15 檔）、**噴射火焰 Inferno V4**（11 個獨立類別 + `flamethrower.json`，僅在安裝 `yusan_skills` 時啟用） |
 
 > [!CAUTION]
 > **嚴禁直接修改 Cobblemon 本體 JAR（`[宝可梦-本体]Cobblemon-fabric-1.8.4+1.21.1.jar`）！**
@@ -91,10 +91,12 @@ foreach ($f in $targets) {
 1. 依上一節完成覆蓋衝突排查，確認沒有更高權限的資源包蓋掉目標路徑。
 2. 將要覆蓋的 `assets/...` 檔案放入：
    `CustomVfxMod/src/main/resources/resourcepacks/evolution_vfx/assets/...`
-3. 執行建置腳本（需本機具備 JDK 21+，腳本會自動搜尋）：
-   ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File "D:\寶可夢工作\04_特效\CustomVfxMod\build.ps1"
-   ```
+3. 執行建置／合併腳本（需本機具備 JDK 21+，腳本會自動搜尋）：
+   - 重建基礎資源覆蓋包：`CustomVfxMod/build.ps1`
+   - 合併 Mega 進化 + 噴射火焰 Inferno V4（保留現有 `cinema/` 與 Pearl v4）：
+     ```powershell
+     powershell -NoProfile -ExecutionPolicy Bypass -File "D:\寶可夢工作\04_特效\CustomVfxMod\merge_vfx.ps1"
+     ```
 4. 成品會輸出至 `D:\寶可夢工作\05_成品區\cobblemon-evolution-vfx.jar`。
 5. 先放進本機遊戲 `mods/` 實機確認無崩潰且特效有生效（若沒生效，優先回到第 2、3 節檢查覆蓋優先權）。
 6. 使用 `一鍵快推單檔.bat`（或 `cobblemon-cli quick-push`）發佈；由於 `environment: "client"`，`cobblemon-cli` 會自動判定為 **`client-only`**，只產生玩家端補丁，**伺服端 0 MB 免停服同步**。

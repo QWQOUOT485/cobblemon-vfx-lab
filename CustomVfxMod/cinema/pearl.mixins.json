@@ -1,0 +1,8 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "compatibilityLevel": "JAVA_21",
+  "package": "com.cobblemonvfx.cinema.mixin",
+  "client": ["RequestMixin","AnimationMixin","RootMixin","TickMixin","CameraMixin","RenderMixin","HudMixin","NameMixin","ToastMixin","CloseMixin","MovementMixin","ReloadMixin","EvolutionStrideMixin","EvolutionPoseMixin"],
+  "injectors": {"defaultRequire": 1}
+}

@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "pearl_cinema",
+  "name": "Wide Pearl | Evolution Cinema",
+  "version": "0.1.3-dev",
+  "environment": "client",
+  "mixins": ["pearl.mixins.json"],
+  "depends": {"fabricloader": ">=0.17.2", "minecraft": "1.21.1", "java": ">=21", "cobblemon": "1.8.4"}
+}
