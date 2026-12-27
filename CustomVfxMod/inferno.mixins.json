@@ -1,0 +1,15 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "compatibilityLevel": "JAVA_21",
+  "package": "com.cobblemonvfx.inferno.mixin",
+  "plugin": "com.cobblemonvfx.inferno.InfernoMixinPlugin",
+  "client": [
+    "ShotMixin",
+    "BrushMixin",
+    "PulseMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
