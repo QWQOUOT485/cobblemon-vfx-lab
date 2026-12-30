@@ -2,7 +2,7 @@
 
 提供玩家**一鍵純補丁更新（保留鍵位與個人化設定）**、**伺服器更新器／跨平台 CLI 自動同步**，以及 **Mega 進化特效資源與開發文件**。
 
-**相關文件**　**[進化特效擴展模組](docs/evolution-vfx-mod.md)** · **[伺服器 AI 同步手冊](docs/SERVER_AI_README.md)** · **[對戰特效研究報告](reports/prism-battle-vfx/README.md)**
+**相關文件**　**[進化特效擴展模組](docs/evolution-vfx-mod.md)** · **[伺服器 AI 同步手冊](docs/SERVER_AI_README.md)** · **[對戰特效研究報告](reports/prism-battle-vfx/README.md)** · **[全特效模組願景與路線圖](ROADMAP.md)**
 
 > **靈感來源與致謝**：本開源專案的內容基於以下原作者於 Bilibili 的分享進行靈感發想與改編，請前往原影片支持原作者：
 > - **整合包靈感與基礎來自 **在职玩家JoStar**：https://www.bilibili.com/video/BV1WZUVzDEzV/
