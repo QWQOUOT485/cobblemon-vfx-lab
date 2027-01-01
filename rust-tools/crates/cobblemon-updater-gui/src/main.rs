@@ -3,6 +3,7 @@
 #[path = "../../orbit.rs"]
 mod orbit;
 mod theme;
+mod tray;
 
 use anyhow::{bail, Result};
 use chrono::Local;
@@ -24,8 +25,12 @@ use cobblemon_core::sync_client::{
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Stroke, Vec2};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
+use tray::{TrayEvent, TrayHandle};
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const USER_AGENT: &str = concat!("CobblemonPatchUpdater/", env!("CARGO_PKG_VERSION"));
@@ -41,6 +46,87 @@ struct LogLine {
     bold: bool,
 }
 
+struct BgMonitorState {
+    enabled: AtomicBool,
+    interval_mins: AtomicU32,
+    busy: AtomicBool,
+    stop: AtomicBool,
+    version_dir: Mutex<Option<PathBuf>>,
+    last_notified_tag: Mutex<String>,
+}
+
+fn summarize_release_notes_snippet(raw: &str, max_lines: usize) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() || t == "---" {
+            continue;
+        }
+        lines.push(t.to_string());
+        if lines.len() >= max_lines {
+            break;
+        }
+    }
+    lines.join("\n")
+}
+
+/// Evaluates whether a manifest/self-update pair warrants notifying the player.
+/// Pure server-only (0 MB) releases intentionally return `None`.
+fn evaluate_player_update_notification(
+    manifest: &Manifest,
+    self_update: &SelfUpdateCheckResult,
+    version_dir: Option<&std::path::Path>,
+) -> Option<(String, String, String)> {
+    if let Some(ver_dir) = version_dir {
+        let local_tag = load_updater_state(ver_dir).installed_tag;
+        if !local_tag.eq_ignore_ascii_case(&manifest.tag) {
+            let from_tag = if local_tag.is_empty() {
+                manifest.base_tag.as_str()
+            } else {
+                local_tag.as_str()
+            };
+            if let Some((chain, _)) = find_patch_chain_with_fallback(
+                &manifest.patches,
+                from_tag,
+                &manifest.base_tag,
+                &manifest.tag,
+            ) {
+                if chain_has_client_changes(&chain) {
+                    let bytes: u64 = chain.iter().map(|p| p.size).sum();
+                    let note = chain
+                        .iter()
+                        .rev()
+                        .find(|p| !p.release_notes.trim().is_empty())
+                        .map(|p| p.release_notes.as_str())
+                        .unwrap_or(manifest.release_notes.as_str());
+                    let snippet = summarize_release_notes_snippet(note, 2);
+                    let title = format!("方可夢發現新補丁：{}", manifest.tag);
+                    let body = if snippet.is_empty() {
+                        format!("補丁大小約 {}，點擊此通知開啟更新器。", format_bytes(bytes))
+                    } else {
+                        format!("{snippet}\n（約 {}，點擊此通知開啟更新器）", format_bytes(bytes))
+                    };
+                    return Some((format!("patch:{}", manifest.tag), title, body));
+                }
+            }
+        }
+    }
+    if self_update.has_update {
+        let ver_txt = if self_update.latest_version.is_empty() {
+            "新版".to_string()
+        } else {
+            format!("v{}", self_update.latest_version)
+        };
+        let title = format!("方可夢啟動更新器有新版 {ver_txt}");
+        let body = format!(
+            "檔案大小約 {}，點擊此通知安全更新。",
+            format_bytes(self_update.expected_size)
+        );
+        return Some((format!("exe:{ver_txt}"), title, body));
+    }
+    None
+}
+
 enum WorkerMsg {
     Log(String, Color32, bool),
     Status(String, String, Option<u32>),
@@ -48,6 +134,11 @@ enum WorkerMsg {
         manifest: Manifest,
         self_update: SelfUpdateCheckResult,
         is_manual: bool,
+    },
+    BackgroundChecked {
+        manifest: Manifest,
+        self_update: SelfUpdateCheckResult,
+        notified_key: Option<String>,
     },
     VersionCheckFailed(String),
     UpdateDone {
@@ -91,8 +182,16 @@ struct UpdaterApp {
     show_self_update_modal: bool,
     show_self_update_before_action: bool,
     show_reapply_confirm: bool,
+    show_notify_modal: bool,
     error_popup: Option<String>,
     info_popup: Option<(String, String)>,
+    tray: Option<TrayHandle>,
+    tray_rx: Receiver<TrayEvent>,
+    bg_state: Arc<BgMonitorState>,
+    start_in_tray: bool,
+    is_hidden_in_tray: bool,
+    allow_real_exit: bool,
+    hid_tip_shown_this_session: bool,
     tx: Sender<WorkerMsg>,
     rx: Receiver<WorkerMsg>,
     preview_out: Option<PathBuf>,
@@ -101,14 +200,21 @@ struct UpdaterApp {
 }
 
 impl UpdaterApp {
-    fn new(cc: &eframe::CreationContext<'_>, updated_from: Option<String>, preview_out: Option<PathBuf>) -> Self {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        updated_from: Option<String>,
+        preview_out: Option<PathBuf>,
+        preview_notify_modal: bool,
+        start_in_tray: bool,
+    ) -> Self {
         theme::install_cjk_fonts(&cc.egui_ctx);
         theme::apply_theme(&cc.egui_ctx);
         let cover = theme::load_cover_texture(&cc.egui_ctx, COVER_JPG);
         let (tx, rx) = mpsc::channel();
+        let (tray_tx, tray_rx) = mpsc::channel();
         let settings_path = default_client_settings_path();
         let is_preview = preview_out.is_some();
-        let orbit = orbit::Orbit::new(cc, false, is_preview);
+        let orbit = orbit::Orbit::new(cc, false, is_preview || start_in_tray);
 
         let settings = if is_preview {
             ClientUserSettings::default()
@@ -128,6 +234,21 @@ impl UpdaterApp {
                 version_dir = resolve_version_dir(&PathBuf::from(&settings.game_dir));
             }
         }
+
+        let tray = if is_preview {
+            None
+        } else {
+            tray::start_tray(tray_tx, cc.egui_ctx.clone())
+        };
+
+        let bg_state = Arc::new(BgMonitorState {
+            enabled: AtomicBool::new(settings.bg_notify_enabled),
+            interval_mins: AtomicU32::new(settings.check_interval_mins.max(5)),
+            busy: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            version_dir: Mutex::new(version_dir.clone()),
+            last_notified_tag: Mutex::new(settings.last_notified_tag.clone()),
+        });
 
         let mut app = Self {
             orbit,
@@ -158,8 +279,16 @@ impl UpdaterApp {
             show_self_update_modal: false,
             show_self_update_before_action: false,
             show_reapply_confirm: false,
+            show_notify_modal: preview_notify_modal,
             error_popup: None,
             info_popup: None,
+            tray,
+            tray_rx,
+            bg_state,
+            start_in_tray,
+            is_hidden_in_tray: start_in_tray,
+            allow_real_exit: false,
+            hid_tip_shown_this_session: false,
             tx,
             rx,
             preview_out,
@@ -179,9 +308,107 @@ impl UpdaterApp {
                 );
             }
             app.spawn_check_version(cc.egui_ctx.clone(), false);
+            app.spawn_background_monitor(cc.egui_ctx.clone());
         }
 
         app
+    }
+
+    fn spawn_background_monitor(&self, ctx: egui::Context) {
+        let state = self.bg_state.clone();
+        let tx = self.tx.clone();
+        let tray = self.tray.clone();
+        thread::spawn(move || {
+            let mut last_check = Instant::now();
+            loop {
+                thread::sleep(Duration::from_secs(2));
+                if state.stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                if !state.enabled.load(Ordering::Relaxed) || state.busy.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let mins = state.interval_mins.load(Ordering::Relaxed).max(5) as u64;
+                if last_check.elapsed() < Duration::from_secs(mins * 60) {
+                    continue;
+                }
+                last_check = Instant::now();
+
+                let raw = match fetch_manifest_json(USER_AGENT, 20) {
+                    Ok(r) => r,
+                    Err(_) => continue,
+                };
+                let manifest: Manifest = match serde_json::from_str::<Manifest>(&raw) {
+                    Ok(m) if !m.tag.is_empty() => m,
+                    _ => continue,
+                };
+                let exe = std::env::current_exe().unwrap_or_default();
+                let self_upd = check_self_update(manifest.updater_exe.as_ref(), &exe, APP_VERSION);
+                let vdir = state.version_dir.lock().ok().and_then(|g| g.clone());
+                let eval = evaluate_player_update_notification(&manifest, &self_upd, vdir.as_deref());
+
+                let mut notified_key: Option<String> = None;
+                if let Some((key, title, body)) = eval {
+                    let prev_key = state
+                        .last_notified_tag
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
+                    if prev_key != key {
+                        if let Ok(mut g) = state.last_notified_tag.lock() {
+                            *g = key.clone();
+                        }
+                        if let Some(ref tr) = tray {
+                            tr.notify(&title, &body);
+                            tr.set_tooltip(&format!("方可夢啟動更新器 — 有新版本 {}", manifest.tag));
+                        }
+                        notified_key = Some(key);
+                    }
+                } else if let Some(ref tr) = tray {
+                    tr.set_tooltip(&format!("方可夢啟動更新器 — 已是最新 ({})", manifest.tag));
+                }
+
+                let _ = tx.send(WorkerMsg::BackgroundChecked {
+                    manifest,
+                    self_update: self_upd,
+                    notified_key,
+                });
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn sync_bg_state(&self) {
+        self.bg_state
+            .enabled
+            .store(self.settings.bg_notify_enabled, Ordering::Relaxed);
+        self.bg_state
+            .interval_mins
+            .store(self.settings.check_interval_mins.max(5), Ordering::Relaxed);
+        self.bg_state.busy.store(self.is_busy, Ordering::Relaxed);
+        if let Ok(mut g) = self.bg_state.version_dir.lock() {
+            *g = self.version_dir.clone();
+        }
+        if let Ok(mut g) = self.bg_state.last_notified_tag.lock() {
+            *g = self.settings.last_notified_tag.clone();
+        }
+    }
+
+    fn hide_to_tray(&mut self, ctx: &egui::Context, show_first_time_tip: bool) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        self.is_hidden_in_tray = true;
+        if show_first_time_tip && !self.hid_tip_shown_this_session {
+            self.hid_tip_shown_this_session = true;
+            if let Some(ref tr) = self.tray {
+                tr.notify(
+                    "方可夢啟動更新器已縮到系統匣",
+                    &format!(
+                        "將每 {} 分鐘背景檢查新補丁；右鍵系統匣圖示可完全結束。",
+                        self.settings.check_interval_mins.max(5)
+                    ),
+                );
+            }
+        }
     }
 
     fn populate_preview(&mut self) {
@@ -232,6 +459,7 @@ impl UpdaterApp {
                 self.version_dir = Some(v.clone());
                 self.settings.game_dir = v.to_string_lossy().to_string();
                 let _ = save_client_settings(&self.settings_path, &self.settings);
+                self.sync_bg_state();
                 self.last_notes_key.clear();
                 self.push_log(format!("已選擇整合包：{}", v.display()), theme::ACCENT_CYAN, false);
                 if self.latest_manifest.is_none() {
@@ -735,6 +963,30 @@ impl UpdaterApp {
     }
 
     fn process_messages(&mut self, ctx: &egui::Context) {
+        self.bg_state.busy.store(self.is_busy, Ordering::Relaxed);
+
+        while let Ok(tev) = self.tray_rx.try_recv() {
+            match tev {
+                TrayEvent::ShowWindow => {
+                    self.is_hidden_in_tray = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                TrayEvent::CheckNow => {
+                    self.spawn_check_version(ctx.clone(), true);
+                }
+                TrayEvent::Exit => {
+                    self.allow_real_exit = true;
+                    self.bg_state.stop.store(true, Ordering::Relaxed);
+                    if let Some(ref tr) = self.tray {
+                        tr.shutdown();
+                    }
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 WorkerMsg::Log(t, c, b) => self.push_log(t, c, b),
@@ -760,8 +1012,33 @@ impl UpdaterApp {
                         theme::ACCENT_GREEN,
                         false,
                     );
-                    self.latest_manifest = Some(manifest);
+                    let eval = evaluate_player_update_notification(
+                        &manifest,
+                        &self_update,
+                        self.version_dir.as_deref(),
+                    );
+                    self.latest_manifest = Some(manifest.clone());
                     self.latest_self_update = Some(self_update);
+                    if let Some((key, title, body)) = eval {
+                        if let Some(ref tr) = self.tray {
+                            tr.set_tooltip(&format!("方可夢啟動更新器 — 有新版本 {}", manifest.tag));
+                        }
+                        if self.start_in_tray
+                            && self.settings.bg_notify_enabled
+                            && self.settings.last_notified_tag != key
+                        {
+                            self.settings.last_notified_tag = key;
+                            let _ = save_client_settings(&self.settings_path, &self.settings);
+                            self.sync_bg_state();
+                            if let Some(ref tr) = self.tray {
+                                tr.notify(&title, &body);
+                            }
+                        }
+                    } else if let Some(ref tr) = self.tray {
+                        tr.set_tooltip(&format!("方可夢啟動更新器 — 已是最新 ({})", manifest.tag));
+                    }
+                    self.start_in_tray = false;
+
                     if has_upd {
                         self.push_log(
                             format!(
@@ -777,6 +1054,25 @@ impl UpdaterApp {
                             format!("更新器已是最新版本 (v{APP_VERSION})。"),
                             theme::TEXT_SECONDARY,
                             false,
+                        );
+                    }
+                    self.refresh_version_labels();
+                }
+                WorkerMsg::BackgroundChecked {
+                    manifest,
+                    self_update,
+                    notified_key,
+                } => {
+                    self.latest_manifest = Some(manifest.clone());
+                    self.latest_self_update = Some(self_update);
+                    if let Some(key) = notified_key {
+                        self.settings.last_notified_tag = key;
+                        let _ = save_client_settings(&self.settings_path, &self.settings);
+                        self.sync_bg_state();
+                        self.push_log(
+                            format!("背景檢查發現新版本 {}，已送出 Windows 桌面通知。", manifest.tag),
+                            theme::ACCENT_AMBER,
+                            true,
                         );
                     }
                     self.refresh_version_labels();
@@ -821,6 +1117,14 @@ impl UpdaterApp {
                             true,
                         );
                     }
+                    if !self.settings.last_notified_tag.is_empty() {
+                        self.settings.last_notified_tag.clear();
+                        let _ = save_client_settings(&self.settings_path, &self.settings);
+                        self.sync_bg_state();
+                    }
+                    if let Some(ref tr) = self.tray {
+                        tr.set_tooltip(&format!("方可夢啟動更新器 — 已是最新 ({})", manifest.tag));
+                    }
                     self.refresh_version_labels();
                     let should_launch = !did_apply_patch || auto_launch;
                     if should_launch {
@@ -852,6 +1156,11 @@ impl UpdaterApp {
                     self.error_popup = Some(err);
                 }
                 WorkerMsg::SelfUpdateReadyToExit(via) => {
+                    self.allow_real_exit = true;
+                    self.bg_state.stop.store(true, Ordering::Relaxed);
+                    if let Some(ref tr) = self.tray {
+                        tr.shutdown();
+                    }
                     self.push_log(
                         format!("背景替換程序已啟動 ({via})，即將重啟更新器..."),
                         theme::ACCENT_GREEN,
@@ -886,7 +1195,8 @@ impl UpdaterApp {
             return;
         }
         self.frame_count += 1;
-        if self.frame_count == 3 && !self.screenshot_requested {
+        let elapsed = ctx.input(|i| i.time);
+        if self.frame_count >= 5 && elapsed >= 0.35 && !self.screenshot_requested {
             self.screenshot_requested = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
@@ -916,12 +1226,32 @@ impl eframe::App for UpdaterApp {
         self.process_messages(ctx);
         self.orbit.handle_keys(ctx);
 
+        // Close-to-tray interception
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if !self.allow_real_exit
+                && self.settings.bg_notify_enabled
+                && self.settings.close_to_tray
+                && !self.is_busy
+                && self.tray.is_some()
+            {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.hide_to_tray(ctx, true);
+            } else {
+                self.bg_state.stop.store(true, Ordering::Relaxed);
+                if let Some(ref tr) = self.tray {
+                    tr.shutdown();
+                }
+            }
+        }
+
         // Close modals with Escape
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.error_popup.is_some() {
                 self.error_popup = None;
             } else if self.info_popup.is_some() {
                 self.info_popup = None;
+            } else if self.show_notify_modal {
+                self.show_notify_modal = false;
             } else if self.show_reapply_confirm {
                 self.show_reapply_confirm = false;
             } else if self.show_self_update_modal {
@@ -1085,6 +1415,58 @@ impl eframe::App for UpdaterApp {
                                 self.show_self_update_modal = true;
                             } else {
                                 self.spawn_check_version(ctx.clone(), true);
+                            }
+                        }
+
+                        // Notification settings pill
+                        let n_dot = if self.settings.bg_notify_enabled {
+                            theme::ACCENT_GREEN
+                        } else {
+                            theme::TEXT_MUTED
+                        };
+                        let n_btn = egui::Button::new(
+                            RichText::new(if self.settings.bg_notify_enabled {
+                                "● 通知設定"
+                            } else {
+                                "通知設定"
+                            })
+                            .size(12.0)
+                            .color(if self.settings.bg_notify_enabled {
+                                n_dot
+                            } else {
+                                theme::TEXT_SECONDARY
+                            }),
+                        )
+                        .fill(Color32::from_rgba_unmultiplied(12, 13, 18, 170))
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if self.settings.bg_notify_enabled {
+                                Color32::from_rgba_unmultiplied(52, 211, 153, 110)
+                            } else {
+                                Color32::from_rgba_unmultiplied(255, 255, 255, 42)
+                            },
+                        ))
+                        .corner_radius(CornerRadius::same(12))
+                        .min_size(Vec2::new(0.0, 26.0));
+                        if ui.add(n_btn).clicked() {
+                            self.show_notify_modal = true;
+                        }
+
+                        if self.tray.is_some() || self.preview_out.is_some() {
+                            let t_btn = egui::Button::new(
+                                RichText::new("縮到系統匣")
+                                    .size(12.0)
+                                    .color(theme::TEXT_PRIMARY),
+                            )
+                            .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 16))
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                Color32::from_rgba_unmultiplied(255, 255, 255, 42),
+                            ))
+                            .corner_radius(CornerRadius::same(12))
+                            .min_size(Vec2::new(0.0, 26.0));
+                            if ui.add_enabled(!self.is_busy && self.tray.is_some(), t_btn).clicked() {
+                                self.hide_to_tray(ctx, true);
                             }
                         }
                     });
@@ -1605,6 +1987,197 @@ impl eframe::App for UpdaterApp {
                 });
         }
 
+        if self.show_notify_modal {
+            let mut close_modal = false;
+            let mut hide_now = false;
+            let mut send_test = false;
+            let mut settings_dirty = false;
+            let mut startup_err: Option<String> = None;
+
+            egui::Window::new("更新通知與背景檢查設定")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.set_min_width(430.0);
+                    if ui
+                        .checkbox(
+                            &mut self.settings.bg_notify_enabled,
+                            RichText::new("開啟背景定時檢查與 Windows 桌面通知")
+                                .size(13.0)
+                                .strong()
+                                .color(theme::TEXT_PRIMARY),
+                        )
+                        .changed()
+                    {
+                        settings_dirty = true;
+                    }
+
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("檢查間隔：")
+                                .size(12.5)
+                                .color(theme::TEXT_SECONDARY),
+                        );
+                        for mins in [5_u32, 15, 30, 60] {
+                            let active = self.settings.check_interval_mins == mins;
+                            let btn = egui::Button::new(
+                                RichText::new(format!("{mins} 分鐘"))
+                                    .size(12.0)
+                                    .color(if active {
+                                        Color32::WHITE
+                                    } else {
+                                        theme::TEXT_SECONDARY
+                                    }),
+                            )
+                            .fill(if active {
+                                theme::BRAND_DEEP
+                            } else {
+                                theme::BG_CONTROL
+                            })
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                if active {
+                                    theme::ACCENT_PURPLE
+                                } else {
+                                    theme::BORDER_CONTROL
+                                },
+                            ))
+                            .corner_radius(CornerRadius::same(7))
+                            .min_size(Vec2::new(66.0, 26.0));
+                            if ui
+                                .add_enabled(self.settings.bg_notify_enabled, btn)
+                                .clicked()
+                                && !active
+                            {
+                                self.settings.check_interval_mins = mins;
+                                settings_dirty = true;
+                            }
+                        }
+                    });
+
+                    ui.add_space(8.0);
+                    if ui
+                        .add_enabled(
+                            self.settings.bg_notify_enabled,
+                            egui::Checkbox::new(
+                                &mut self.settings.close_to_tray,
+                                RichText::new("關閉視窗時縮小至系統匣（維持背景監測）")
+                                    .size(12.5)
+                                    .color(theme::TEXT_PRIMARY),
+                            ),
+                        )
+                        .changed()
+                    {
+                        settings_dirty = true;
+                    }
+
+                    #[cfg(windows)]
+                    {
+                        let prev = self.settings.launch_on_startup;
+                        if ui
+                            .add_enabled(
+                                self.settings.bg_notify_enabled,
+                                egui::Checkbox::new(
+                                    &mut self.settings.launch_on_startup,
+                                    RichText::new("開機自動於背景啟動（靜默縮到系統匣）")
+                                        .size(12.5)
+                                        .color(theme::TEXT_PRIMARY),
+                                ),
+                            )
+                            .changed()
+                        {
+                            let target = self.settings.launch_on_startup;
+                            let exe = std::env::current_exe().unwrap_or_default();
+                            match tray::set_launch_on_startup(target, &exe) {
+                                Ok(()) => {
+                                    settings_dirty = true;
+                                }
+                                Err(e) => {
+                                    self.settings.launch_on_startup = prev;
+                                    startup_err = Some(e.to_string());
+                                }
+                            }
+                        }
+                    }
+
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("純伺服端調整（0 MB）不會打擾玩家；同一版本只會通知一次。")
+                            .size(11.5)
+                            .color(theme::TEXT_MUTED),
+                    );
+                    ui.add_space(14.0);
+                    ui.horizontal(|ui| {
+                        if theme::primary_button(
+                            ui,
+                            self.tray.is_some(),
+                            "測試桌面通知",
+                            12.5,
+                            Vec2::new(112.0, 32.0),
+                        )
+                        .clicked()
+                        {
+                            send_test = true;
+                        }
+                        if theme::secondary_button(
+                            ui,
+                            self.tray.is_some() && !self.is_busy,
+                            "立即縮小至系統匣",
+                            12.5,
+                            Vec2::new(124.0, 32.0),
+                        )
+                        .clicked()
+                        {
+                            hide_now = true;
+                            close_modal = true;
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if theme::secondary_button(
+                                ui,
+                                true,
+                                "關閉",
+                                12.5,
+                                Vec2::new(72.0, 32.0),
+                            )
+                            .clicked()
+                            {
+                                close_modal = true;
+                            }
+                        });
+                    });
+                });
+
+            if settings_dirty {
+                let _ = save_client_settings(&self.settings_path, &self.settings);
+                self.sync_bg_state();
+            }
+            if let Some(err) = startup_err {
+                self.error_popup = Some(format!("設定開機啟動失敗：\n{err}"));
+            }
+            if send_test {
+                if let Some(ref tr) = self.tray {
+                    tr.notify(
+                        "方可夢啟動更新器 — 測試通知",
+                        "桌面通知運作正常！有新補丁時會自動提醒你，點擊通知即可打開更新器。",
+                    );
+                    self.push_log(
+                        "已發送測試 Windows 桌面通知（若沒看到請確認系統專注輔助／勿擾模式）。"
+                            .to_string(),
+                        theme::ACCENT_GREEN,
+                        false,
+                    );
+                }
+            }
+            if close_modal {
+                self.show_notify_modal = false;
+            }
+            if hide_now {
+                self.hide_to_tray(ctx, true);
+            }
+        }
+
         if let Some(err) = self.error_popup.clone() {
             egui::Window::new("錯誤")
                 .collapsible(false)
@@ -1669,6 +2242,7 @@ impl eframe::App for UpdaterApp {
         // Keep them running and yield immediately to dialogs or drops.
         let cancel_orbit = self.show_self_update_modal
             || self.show_reapply_confirm
+            || self.show_notify_modal
             || self.error_popup.is_some()
             || self.info_popup.is_some()
             || !dropped.is_empty()
@@ -1795,6 +2369,9 @@ fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let mut updated_from: Option<String> = None;
     let mut preview_out: Option<PathBuf> = None;
+    let mut preview_notify_modal = false;
+    let mut start_in_tray = false;
+    let mut is_special_mode = false;
     let mut force_software = std::env::var("COBBLEMON_SOFTWARE")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
@@ -1808,6 +2385,9 @@ fn main() -> eframe::Result<()> {
             }
             "--software" => {
                 force_software = true;
+            }
+            "--tray" => {
+                start_in_tray = true;
             }
             "--self-update-verify-marker" if i + 1 < args.len() => {
                 let p = PathBuf::from(&args[i + 1]);
@@ -1833,10 +2413,18 @@ fn main() -> eframe::Result<()> {
             }
             "--updated-from" if i + 1 < args.len() => {
                 updated_from = Some(args[i + 1].clone());
+                is_special_mode = true;
                 i += 1;
             }
             "--render-preview" if i + 1 < args.len() => {
                 preview_out = Some(PathBuf::from(&args[i + 1]));
+                is_special_mode = true;
+                i += 1;
+            }
+            "--render-preview-notify" if i + 1 < args.len() => {
+                preview_out = Some(PathBuf::from(&args[i + 1]));
+                preview_notify_modal = true;
+                is_special_mode = true;
                 i += 1;
             }
             _ => {}
@@ -1844,11 +2432,18 @@ fn main() -> eframe::Result<()> {
         i += 1;
     }
 
+    if !is_special_mode && tray::try_wake_existing_instance() {
+        return Ok(());
+    }
+
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("方可夢啟動更新器")
         .with_inner_size([900.0, 730.0])
         .with_min_inner_size([800.0, 650.0])
         .with_resizable(true);
+    if start_in_tray {
+        viewport = viewport.with_visible(false);
+    }
     if let Some(icon) = theme::load_window_icon(ICON_ICO) {
         viewport = viewport.with_icon(icon);
     }
@@ -1863,7 +2458,15 @@ fn main() -> eframe::Result<()> {
     if let Err(e) = eframe::run_native(
         "方可夢啟動更新器",
         options,
-        Box::new(move |cc| Ok(Box::new(UpdaterApp::new(cc, updated_from, preview_out)))),
+        Box::new(move |cc| {
+            Ok(Box::new(UpdaterApp::new(
+                cc,
+                updated_from,
+                preview_out,
+                preview_notify_modal,
+                start_in_tray,
+            )))
+        }),
     ) {
         let log_path = std::env::temp_dir().join("cobblemon-updater-startup-error.log");
         let msg = format!(

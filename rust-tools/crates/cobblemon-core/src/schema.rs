@@ -217,6 +217,16 @@ pub struct ClientUserSettings {
     pub auto_launch: bool,
     #[serde(default)]
     pub shortcut_created: bool,
+    #[serde(default = "default_true")]
+    pub bg_notify_enabled: bool,
+    #[serde(default = "default_check_interval_mins")]
+    pub check_interval_mins: u32,
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
+    #[serde(default)]
+    pub launch_on_startup: bool,
+    #[serde(default)]
+    pub last_notified_tag: String,
 }
 
 impl Default for ClientUserSettings {
@@ -225,8 +235,17 @@ impl Default for ClientUserSettings {
             game_dir: String::new(),
             auto_launch: true,
             shortcut_created: false,
+            bg_notify_enabled: true,
+            check_interval_mins: default_check_interval_mins(),
+            close_to_tray: true,
+            launch_on_startup: false,
+            last_notified_tag: String::new(),
         }
     }
+}
+
+fn default_check_interval_mins() -> u32 {
+    15
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -416,3 +416,18 @@ fn test_suggest_next_tag() {
     assert_eq!(suggest_next_tag(Some("v6.1FIX")), "v6.1FIX.1");
     assert_eq!(suggest_next_tag(None), "v6.1FIX.1");
 }
+
+#[test]
+fn test_legacy_client_settings_defaults() {
+    use crate::schema::ClientUserSettings;
+    let raw = r#"{"gameDir":"D:\\game","autoLaunch":false,"shortcutCreated":true}"#;
+    let parsed: ClientUserSettings = serde_json::from_str(raw).unwrap();
+    assert_eq!(parsed.game_dir, r"D:\game");
+    assert!(!parsed.auto_launch);
+    assert!(parsed.shortcut_created);
+    assert!(parsed.bg_notify_enabled);
+    assert_eq!(parsed.check_interval_mins, 15);
+    assert!(parsed.close_to_tray);
+    assert!(!parsed.launch_on_startup);
+    assert_eq!(parsed.last_notified_tag, "");
+}
