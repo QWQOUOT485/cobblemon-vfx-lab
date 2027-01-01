@@ -426,7 +426,7 @@ fn test_legacy_client_settings_defaults() {
     assert!(!parsed.auto_launch);
     assert!(parsed.shortcut_created);
     assert!(parsed.bg_notify_enabled);
-    assert_eq!(parsed.check_interval_mins, 15);
+    assert_eq!(parsed.check_interval_mins, 2);
     assert!(parsed.close_to_tray);
     assert!(!parsed.launch_on_startup);
     assert_eq!(parsed.last_notified_tag, "");
@@ -488,4 +488,25 @@ fn test_self_update_script_uses_local_mutex_inside_try() {
     assert!(ps.contains("Local\\TestApp-SelfUpdate-"));
     assert!(!ps.contains("Global\\TestApp-SelfUpdate-"));
     assert!(ps.contains("try { $mutex = New-Object System.Threading.Mutex"));
+}
+
+#[test]
+fn test_extract_tag_from_release_location() {
+    use crate::net::extract_tag_from_release_location;
+    assert_eq!(
+        extract_tag_from_release_location(
+            "https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/tag/v6.1FIX.21"
+        ),
+        Some("v6.1FIX.21".to_string())
+    );
+    assert_eq!(
+        extract_tag_from_release_location(
+            "https://github.com/foo/bar/releases/tag/v1.0.0?ref=abc#top"
+        ),
+        Some("v1.0.0".to_string())
+    );
+    assert_eq!(
+        extract_tag_from_release_location("https://github.com/foo/bar/releases/latest"),
+        None
+    );
 }

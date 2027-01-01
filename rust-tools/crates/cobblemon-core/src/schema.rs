@@ -245,7 +245,7 @@ impl Default for ClientUserSettings {
 }
 
 fn default_check_interval_mins() -> u32 {
-    15
+    2
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -25,12 +25,8 @@ use cobblemon_core::sync_client::{
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Stroke, Vec2};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
-use tray::{TrayEvent, TrayHandle};
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const USER_AGENT: &str = concat!("CobblemonPatchUpdater/", env!("CARGO_PKG_VERSION"));
@@ -44,18 +40,6 @@ struct LogLine {
     text: String,
     color: Color32,
     bold: bool,
-}
-
-struct BgMonitorState {
-    enabled: AtomicBool,
-    interval_mins: AtomicU32,
-    busy: AtomicBool,
-    stop: AtomicBool,
-    check_now: Arc<AtomicBool>,
-    startup_check_pending: AtomicBool,
-    settings_path: PathBuf,
-    version_dir: Mutex<Option<PathBuf>>,
-    last_notified_tag: Mutex<String>,
 }
 
 fn summarize_release_notes_snippet(raw: &str, max_lines: usize) -> String {
@@ -138,11 +122,6 @@ enum WorkerMsg {
         self_update: SelfUpdateCheckResult,
         is_manual: bool,
     },
-    BackgroundChecked {
-        manifest: Manifest,
-        self_update: SelfUpdateCheckResult,
-        notified_key: Option<String>,
-    },
     VersionCheckFailed(String),
     UpdateDone {
         manifest: Manifest,
@@ -188,13 +167,7 @@ struct UpdaterApp {
     show_notify_modal: bool,
     error_popup: Option<String>,
     info_popup: Option<(String, String)>,
-    tray: Option<TrayHandle>,
-    tray_rx: Receiver<TrayEvent>,
-    bg_state: Arc<BgMonitorState>,
-    start_in_tray: bool,
-    is_hidden_in_tray: bool,
-    allow_real_exit: Arc<AtomicBool>,
-    hid_tip_shown_this_session: bool,
+    allow_real_exit: bool,
     tx: Sender<WorkerMsg>,
     rx: Receiver<WorkerMsg>,
     preview_out: Option<PathBuf>,
@@ -208,16 +181,14 @@ impl UpdaterApp {
         updated_from: Option<String>,
         preview_out: Option<PathBuf>,
         preview_notify_modal: bool,
-        start_in_tray: bool,
     ) -> Self {
         theme::install_cjk_fonts(&cc.egui_ctx);
         theme::apply_theme(&cc.egui_ctx);
         let cover = theme::load_cover_texture(&cc.egui_ctx, COVER_JPG);
         let (tx, rx) = mpsc::channel();
-        let (tray_tx, tray_rx) = mpsc::channel();
         let settings_path = default_client_settings_path();
         let is_preview = preview_out.is_some();
-        let orbit = orbit::Orbit::new(cc, false, is_preview || start_in_tray);
+        let orbit = orbit::Orbit::new(cc, false, is_preview);
 
         let settings = if is_preview {
             ClientUserSettings::default()
@@ -237,32 +208,6 @@ impl UpdaterApp {
                 version_dir = resolve_version_dir(&PathBuf::from(&settings.game_dir));
             }
         }
-
-        let allow_real_exit = Arc::new(AtomicBool::new(false));
-        let check_now = Arc::new(AtomicBool::new(start_in_tray && !is_preview));
-
-        let tray = if is_preview {
-            None
-        } else {
-            tray::start_tray(
-                tray_tx,
-                cc.egui_ctx.clone(),
-                allow_real_exit.clone(),
-                check_now.clone(),
-            )
-        };
-
-        let bg_state = Arc::new(BgMonitorState {
-            enabled: AtomicBool::new(settings.bg_notify_enabled),
-            interval_mins: AtomicU32::new(settings.check_interval_mins.max(5)),
-            busy: AtomicBool::new(false),
-            stop: AtomicBool::new(false),
-            check_now,
-            startup_check_pending: AtomicBool::new(start_in_tray && !is_preview),
-            settings_path: settings_path.clone(),
-            version_dir: Mutex::new(version_dir.clone()),
-            last_notified_tag: Mutex::new(settings.last_notified_tag.clone()),
-        });
 
         let mut app = Self {
             orbit,
@@ -296,13 +241,7 @@ impl UpdaterApp {
             show_notify_modal: preview_notify_modal,
             error_popup: None,
             info_popup: None,
-            tray,
-            tray_rx,
-            bg_state,
-            start_in_tray,
-            is_hidden_in_tray: start_in_tray,
-            allow_real_exit,
-            hid_tip_shown_this_session: false,
+            allow_real_exit: false,
             tx,
             rx,
             preview_out,
@@ -313,6 +252,11 @@ impl UpdaterApp {
         if is_preview {
             app.populate_preview();
         } else {
+            if app.settings.bg_notify_enabled {
+                if let Ok(exe) = std::env::current_exe() {
+                    tray::ensure_tray_daemon(&exe, false);
+                }
+            }
             app.refresh_version_labels();
             if let Some(from) = updated_from {
                 app.push_log(
@@ -321,132 +265,18 @@ impl UpdaterApp {
                     true,
                 );
             }
-            if !start_in_tray {
-                app.spawn_check_version(cc.egui_ctx.clone(), false);
-            } else {
-                app.push_log(
-                    "已於系統匣靜默啟動，將在背景立即檢查更新。".to_string(),
-                    theme::TEXT_SECONDARY,
-                    false,
-                );
-            }
-            app.spawn_background_monitor(cc.egui_ctx.clone());
+            app.spawn_check_version(cc.egui_ctx.clone(), false);
         }
 
         app
     }
 
-    fn spawn_background_monitor(&self, ctx: egui::Context) {
-        let state = self.bg_state.clone();
-        let tx = self.tx.clone();
-        let tray = self.tray.clone();
-        thread::spawn(move || {
-            let mut last_check = Instant::now();
-            loop {
-                thread::sleep(Duration::from_secs(1));
-                if state.stop.load(Ordering::Relaxed) {
-                    break;
-                }
-                if state.busy.load(Ordering::Relaxed) {
-                    continue;
-                }
-                let forced = state.check_now.swap(false, Ordering::AcqRel);
-                if !forced {
-                    if !state.enabled.load(Ordering::Relaxed) {
-                        continue;
-                    }
-                    let mins = state.interval_mins.load(Ordering::Relaxed).max(5) as u64;
-                    if last_check.elapsed() < Duration::from_secs(mins * 60) {
-                        continue;
-                    }
-                }
-                let was_startup = state.startup_check_pending.swap(false, Ordering::AcqRel);
-                last_check = Instant::now();
-
-                let raw = match fetch_manifest_json(USER_AGENT, 20) {
-                    Ok(r) => r,
-                    Err(_) => continue,
-                };
-                let manifest: Manifest = match serde_json::from_str::<Manifest>(&raw) {
-                    Ok(m) if !m.tag.is_empty() => m,
-                    _ => continue,
-                };
-                let exe = std::env::current_exe().unwrap_or_default();
-                let self_upd = check_self_update(manifest.updater_exe.as_ref(), &exe, APP_VERSION);
-                let vdir = state.version_dir.lock().ok().and_then(|g| g.clone());
-                let eval = evaluate_player_update_notification(&manifest, &self_upd, vdir.as_deref());
-
-                let mut notified_key: Option<String> = None;
-                if let Some((key, title, body)) = eval {
-                    let prev_key = state
-                        .last_notified_tag
-                        .lock()
-                        .map(|g| g.clone())
-                        .unwrap_or_default();
-                    if prev_key != key || (forced && !was_startup) {
-                        if let Ok(mut g) = state.last_notified_tag.lock() {
-                            *g = key.clone();
-                        }
-                        let mut disk = load_client_settings(&state.settings_path);
-                        disk.last_notified_tag = key.clone();
-                        let _ = save_client_settings(&state.settings_path, &disk);
-                        if let Some(ref tr) = tray {
-                            tr.notify(&title, &body);
-                            tr.set_tooltip(&format!("方可夢啟動更新器 — 有新版本 {}", manifest.tag));
-                        }
-                        notified_key = Some(key);
-                    }
-                } else if let Some(ref tr) = tray {
-                    tr.set_tooltip(&format!("方可夢啟動更新器 — 已是最新 ({})", manifest.tag));
-                    if forced && !was_startup {
-                        tr.notify(
-                            "方可夢啟動更新器 — 已是最新版本",
-                            &format!("目前版本已是最新 ({})，無須更新。", manifest.tag),
-                        );
-                    }
-                }
-
-                let _ = tx.send(WorkerMsg::BackgroundChecked {
-                    manifest,
-                    self_update: self_upd,
-                    notified_key,
-                });
-                ctx.request_repaint();
-            }
-        });
-    }
-
-    fn sync_bg_state(&self) {
-        self.bg_state
-            .enabled
-            .store(self.settings.bg_notify_enabled, Ordering::Relaxed);
-        self.bg_state
-            .interval_mins
-            .store(self.settings.check_interval_mins.max(5), Ordering::Relaxed);
-        self.bg_state.busy.store(self.is_busy, Ordering::Relaxed);
-        if let Ok(mut g) = self.bg_state.version_dir.lock() {
-            *g = self.version_dir.clone();
+    fn hide_to_tray(&mut self, ctx: &egui::Context, show_tip: bool) {
+        if let Ok(exe) = std::env::current_exe() {
+            tray::ensure_tray_daemon(&exe, show_tip);
         }
-        if let Ok(mut g) = self.bg_state.last_notified_tag.lock() {
-            *g = self.settings.last_notified_tag.clone();
-        }
-    }
-
-    fn hide_to_tray(&mut self, ctx: &egui::Context, show_first_time_tip: bool) {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-        self.is_hidden_in_tray = true;
-        if show_first_time_tip && !self.hid_tip_shown_this_session {
-            self.hid_tip_shown_this_session = true;
-            if let Some(ref tr) = self.tray {
-                tr.notify(
-                    "方可夢啟動更新器已縮到系統匣",
-                    &format!(
-                        "將每 {} 分鐘背景檢查新補丁；右鍵系統匣圖示可完全結束。",
-                        self.settings.check_interval_mins.max(5)
-                    ),
-                );
-            }
-        }
+        self.allow_real_exit = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     fn populate_preview(&mut self) {
@@ -497,7 +327,9 @@ impl UpdaterApp {
                 self.version_dir = Some(v.clone());
                 self.settings.game_dir = v.to_string_lossy().to_string();
                 let _ = save_client_settings(&self.settings_path, &self.settings);
-                self.sync_bg_state();
+                if self.settings.bg_notify_enabled {
+                    tray::notify_tray_reload();
+                }
                 self.last_notes_key.clear();
                 self.push_log(format!("已選擇整合包：{}", v.display()), theme::ACCENT_CYAN, false);
                 if self.latest_manifest.is_none() {
@@ -764,7 +596,6 @@ impl UpdaterApp {
             return;
         }
         self.is_busy = true;
-        self.bg_state.busy.store(true, Ordering::Relaxed);
         let tx = self.tx.clone();
         self.status_text = "正在檢查最新補丁與更新器版本（不會自動下載）...".to_string();
         if is_manual {
@@ -811,7 +642,6 @@ impl UpdaterApp {
             return;
         }
         self.is_busy = true;
-        self.bg_state.busy.store(true, Ordering::Relaxed);
         let tx = self.tx.clone();
         let auto_launch = self.settings.auto_launch;
 
@@ -936,7 +766,6 @@ impl UpdaterApp {
             return;
         }
         self.is_busy = true;
-        self.bg_state.busy.store(true, Ordering::Relaxed);
         let tx = self.tx.clone();
         thread::spawn(move || {
             let ts = Local::now().format("%Y%m%d%H%M%S").to_string();
@@ -1011,34 +840,6 @@ impl UpdaterApp {
     }
 
     fn process_messages(&mut self, ctx: &egui::Context) {
-        self.bg_state.busy.store(self.is_busy, Ordering::Relaxed);
-
-        while let Ok(tev) = self.tray_rx.try_recv() {
-            match tev {
-                TrayEvent::ShowWindow => {
-                    self.is_hidden_in_tray = false;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                }
-                TrayEvent::CheckNow => {
-                    if !self.is_hidden_in_tray
-                        && self.bg_state.check_now.swap(false, Ordering::AcqRel)
-                    {
-                        self.spawn_check_version(ctx.clone(), true);
-                    }
-                }
-                TrayEvent::Exit => {
-                    self.allow_real_exit.store(true, Ordering::Release);
-                    self.bg_state.stop.store(true, Ordering::Relaxed);
-                    if let Some(ref tr) = self.tray {
-                        tr.shutdown();
-                    }
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            }
-        }
-
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 WorkerMsg::Log(t, c, b) => self.push_log(t, c, b),
@@ -1064,32 +865,8 @@ impl UpdaterApp {
                         theme::ACCENT_GREEN,
                         false,
                     );
-                    let eval = evaluate_player_update_notification(
-                        &manifest,
-                        &self_update,
-                        self.version_dir.as_deref(),
-                    );
-                    self.latest_manifest = Some(manifest.clone());
+                    self.latest_manifest = Some(manifest);
                     self.latest_self_update = Some(self_update);
-                    if let Some((key, title, body)) = eval {
-                        if let Some(ref tr) = self.tray {
-                            tr.set_tooltip(&format!("方可夢啟動更新器 — 有新版本 {}", manifest.tag));
-                        }
-                        if self.start_in_tray
-                            && self.settings.bg_notify_enabled
-                            && self.settings.last_notified_tag != key
-                        {
-                            self.settings.last_notified_tag = key;
-                            let _ = save_client_settings(&self.settings_path, &self.settings);
-                            self.sync_bg_state();
-                            if let Some(ref tr) = self.tray {
-                                tr.notify(&title, &body);
-                            }
-                        }
-                    } else if let Some(ref tr) = self.tray {
-                        tr.set_tooltip(&format!("方可夢啟動更新器 — 已是最新 ({})", manifest.tag));
-                    }
-                    self.start_in_tray = false;
 
                     if has_upd {
                         self.push_log(
@@ -1106,25 +883,6 @@ impl UpdaterApp {
                             format!("更新器已是最新版本 (v{APP_VERSION})。"),
                             theme::TEXT_SECONDARY,
                             false,
-                        );
-                    }
-                    self.refresh_version_labels();
-                }
-                WorkerMsg::BackgroundChecked {
-                    manifest,
-                    self_update,
-                    notified_key,
-                } => {
-                    self.latest_manifest = Some(manifest.clone());
-                    self.latest_self_update = Some(self_update);
-                    if let Some(key) = notified_key {
-                        self.settings.last_notified_tag = key;
-                        let _ = save_client_settings(&self.settings_path, &self.settings);
-                        self.sync_bg_state();
-                        self.push_log(
-                            format!("背景檢查發現新版本 {}，已送出 Windows 桌面通知。", manifest.tag),
-                            theme::ACCENT_AMBER,
-                            true,
                         );
                     }
                     self.refresh_version_labels();
@@ -1172,10 +930,9 @@ impl UpdaterApp {
                     if !self.settings.last_notified_tag.is_empty() {
                         self.settings.last_notified_tag.clear();
                         let _ = save_client_settings(&self.settings_path, &self.settings);
-                        self.sync_bg_state();
                     }
-                    if let Some(ref tr) = self.tray {
-                        tr.set_tooltip(&format!("方可夢啟動更新器 — 已是最新 ({})", manifest.tag));
+                    if self.settings.bg_notify_enabled {
+                        tray::notify_tray_reload();
                     }
                     self.refresh_version_labels();
                     let should_launch = !did_apply_patch || auto_launch;
@@ -1208,11 +965,8 @@ impl UpdaterApp {
                     self.error_popup = Some(err);
                 }
                 WorkerMsg::SelfUpdateReadyToExit(via) => {
-                    self.allow_real_exit.store(true, Ordering::Release);
-                    self.bg_state.stop.store(true, Ordering::Relaxed);
-                    if let Some(ref tr) = self.tray {
-                        tr.shutdown();
-                    }
+                    self.allow_real_exit = true;
+                    tray::stop_tray_daemon();
                     self.push_log(
                         format!("背景替換程序已啟動 ({via})，即將重啟更新器..."),
                         theme::ACCENT_GREEN,
@@ -1280,35 +1034,21 @@ impl eframe::App for UpdaterApp {
 
         // Close-to-tray & busy-state interception
         if ctx.input(|i| i.viewport().close_requested()) {
-            let allow_exit = self.allow_real_exit.load(Ordering::Acquire);
-            if !allow_exit && self.is_busy {
+            if !self.allow_real_exit && self.is_busy {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                if self.tray.is_some() && self.settings.close_to_tray {
-                    self.hide_to_tray(ctx, false);
-                    if let Some(ref tr) = self.tray {
-                        tr.notify(
-                            "更新進行中，已縮到系統匣繼續執行",
-                            "為避免補丁套用中斷，請等待背景更新完成後再關閉。",
-                        );
-                    }
-                } else {
-                    self.info_popup = Some((
-                        "正在執行中".to_string(),
-                        "目前正在下載或套用補丁，請等待完成後再關閉視窗。".to_string(),
-                    ));
-                }
-            } else if !allow_exit
+                self.info_popup = Some((
+                    "正在執行中".to_string(),
+                    "目前正在下載或套用補丁，請等待完成後再關閉視窗。".to_string(),
+                ));
+            } else if !self.allow_real_exit
                 && self.settings.bg_notify_enabled
                 && self.settings.close_to_tray
-                && self.tray.is_some()
             {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.hide_to_tray(ctx, true);
-            } else {
-                self.bg_state.stop.store(true, Ordering::Relaxed);
-                if let Some(ref tr) = self.tray {
-                    tr.shutdown();
+                if let Ok(exe) = std::env::current_exe() {
+                    tray::ensure_tray_daemon(&exe, true);
                 }
+            } else if !self.allow_real_exit && !self.settings.close_to_tray {
+                tray::stop_tray_daemon();
             }
         }
 
@@ -1520,22 +1260,23 @@ impl eframe::App for UpdaterApp {
                             self.show_notify_modal = true;
                         }
 
-                        if self.tray.is_some() || self.preview_out.is_some() {
-                            let t_btn = egui::Button::new(
-                                RichText::new("縮到系統匣")
-                                    .size(12.0)
-                                    .color(theme::TEXT_PRIMARY),
-                            )
-                            .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 16))
-                            .stroke(Stroke::new(
-                                1.0_f32,
-                                Color32::from_rgba_unmultiplied(255, 255, 255, 42),
-                            ))
-                            .corner_radius(CornerRadius::same(12))
-                            .min_size(Vec2::new(0.0, 26.0));
-                            if ui.add_enabled(!self.is_busy && self.tray.is_some(), t_btn).clicked() {
-                                self.hide_to_tray(ctx, true);
-                            }
+                        let t_btn = egui::Button::new(
+                            RichText::new("縮到系統匣")
+                                .size(12.0)
+                                .color(theme::TEXT_PRIMARY),
+                        )
+                        .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 16))
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 42),
+                        ))
+                        .corner_radius(CornerRadius::same(12))
+                        .min_size(Vec2::new(0.0, 26.0));
+                        if ui
+                            .add_enabled(!self.is_busy && self.preview_out.is_none(), t_btn)
+                            .clicked()
+                        {
+                            self.hide_to_tray(ctx, true);
                         }
                     });
                 });
@@ -1854,7 +1595,13 @@ impl eframe::App for UpdaterApp {
                             Vec2::new(ui.available_width(), 8.0),
                             egui::Sense::hover(),
                         );
-                        theme::paint_progress_bar(ui.painter(), bar_rect, frac, false, self.is_busy);
+                        theme::paint_progress_bar(
+                            ui.painter(),
+                            bar_rect,
+                            frac,
+                            false,
+                            self.is_busy,
+                        );
 
                         ui.add_space(16.0);
 
@@ -2088,7 +1835,7 @@ impl eframe::App for UpdaterApp {
                                 .size(12.5)
                                 .color(theme::TEXT_SECONDARY),
                         );
-                        for mins in [5_u32, 15, 30, 60] {
+                        for mins in [1_u32, 2, 5, 15, 30] {
                             let active = self.settings.check_interval_mins == mins;
                             let btn = egui::Button::new(
                                 RichText::new(format!("{mins} 分鐘"))
@@ -2171,6 +1918,21 @@ impl eframe::App for UpdaterApp {
                     }
 
                     ui.add_space(8.0);
+                    let daemon_running = if self.preview_out.is_some() {
+                        true
+                    } else {
+                        tray::is_tray_daemon_running()
+                    };
+                    ui.label(if daemon_running {
+                        RichText::new("背景監測服務：● 運作中（系統匣常駐）")
+                            .size(11.5)
+                            .color(theme::ACCENT_GREEN)
+                    } else {
+                        RichText::new("背景監測服務：未啟動")
+                            .size(11.5)
+                            .color(theme::TEXT_MUTED)
+                    });
+                    ui.add_space(4.0);
                     ui.label(
                         RichText::new("純伺服端調整（0 MB）不會打擾玩家；同一版本只會通知一次。")
                             .size(11.5)
@@ -2180,7 +1942,7 @@ impl eframe::App for UpdaterApp {
                     ui.horizontal(|ui| {
                         if theme::primary_button(
                             ui,
-                            self.tray.is_some(),
+                            self.preview_out.is_none(),
                             "測試桌面通知",
                             12.5,
                             Vec2::new(112.0, 32.0),
@@ -2191,7 +1953,7 @@ impl eframe::App for UpdaterApp {
                         }
                         if theme::secondary_button(
                             ui,
-                            self.tray.is_some() && !self.is_busy,
+                            self.preview_out.is_none() && !self.is_busy,
                             "立即縮小至系統匣",
                             12.5,
                             Vec2::new(124.0, 32.0),
@@ -2219,21 +1981,35 @@ impl eframe::App for UpdaterApp {
 
             if settings_dirty {
                 let _ = save_client_settings(&self.settings_path, &self.settings);
-                self.sync_bg_state();
+                if self.preview_out.is_none() {
+                    if self.settings.bg_notify_enabled {
+                        if let Ok(exe) = std::env::current_exe() {
+                            tray::ensure_tray_daemon(&exe, false);
+                        }
+                    } else {
+                        tray::stop_tray_daemon();
+                    }
+                }
             }
             if let Some(err) = startup_err {
                 self.error_popup = Some(format!("設定開機啟動失敗：\n{err}"));
             }
             if send_test {
-                if let Some(ref tr) = self.tray {
-                    tr.notify(
-                        "方可夢啟動更新器 — 測試通知",
-                        "桌面通知運作正常！有新補丁時會自動提醒你，點擊通知即可打開更新器。",
-                    );
+                let ok = std::env::current_exe()
+                    .ok()
+                    .map(|exe| tray::send_tray_test_notification(&exe))
+                    .unwrap_or(false);
+                if ok {
                     self.push_log(
                         "已發送測試 Windows 桌面通知（若沒看到請確認系統專注輔助／勿擾模式）。"
                             .to_string(),
                         theme::ACCENT_GREEN,
+                        false,
+                    );
+                } else {
+                    self.push_log(
+                        "發送測試通知失敗：無法啟動或連線系統匣背景服務。".to_string(),
+                        theme::ACCENT_RED,
                         false,
                     );
                 }
@@ -2438,7 +2214,8 @@ fn main() -> eframe::Result<()> {
     let mut updated_from: Option<String> = None;
     let mut preview_out: Option<PathBuf> = None;
     let mut preview_notify_modal = false;
-    let mut start_in_tray = false;
+    let mut is_tray_daemon = false;
+    let mut show_hid_tip = false;
     let mut is_special_mode = false;
     let mut force_software = std::env::var("COBBLEMON_SOFTWARE")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -2455,8 +2232,12 @@ fn main() -> eframe::Result<()> {
                 force_software = true;
             }
             "--tray" => {
-                start_in_tray = true;
+                is_tray_daemon = true;
             }
+            "--hid-tip" => {
+                show_hid_tip = true;
+            }
+            "--from-tray" => {}
             "--self-update-verify-marker" if i + 1 < args.len() => {
                 let p = PathBuf::from(&args[i + 1]);
                 if let Some(parent) = p.parent() {
@@ -2500,7 +2281,20 @@ fn main() -> eframe::Result<()> {
         i += 1;
     }
 
-    if !is_special_mode && tray::try_wake_existing_instance() {
+    if is_tray_daemon && !is_special_mode {
+        if let Err(e) = tray::run_tray_daemon(
+            APP_VERSION,
+            USER_AGENT,
+            show_hid_tip,
+            evaluate_player_update_notification,
+        ) {
+            eprintln!("Tray daemon error: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
+    if !is_special_mode && tray::focus_existing_gui_window() {
         return Ok(());
     }
 
@@ -2509,9 +2303,6 @@ fn main() -> eframe::Result<()> {
         .with_inner_size([900.0, 730.0])
         .with_min_inner_size([800.0, 650.0])
         .with_resizable(true);
-    if start_in_tray {
-        viewport = viewport.with_visible(false);
-    }
     if let Some(icon) = theme::load_window_icon(ICON_ICO) {
         viewport = viewport.with_icon(icon);
     }
@@ -2532,7 +2323,6 @@ fn main() -> eframe::Result<()> {
                 updated_from,
                 preview_out,
                 preview_notify_modal,
-                start_in_tray,
             )))
         }),
     ) {

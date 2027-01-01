@@ -1,6 +1,8 @@
 use crate::path_safety::{clear_readonly_if_exists, format_bytes, strip_bom};
 use crate::zip_util::read_zip_text_entry;
-use crate::{diff_summary_url, metadata_zip_url_for_tag, MANIFEST_URL, METADATA_ZIP_URL};
+use crate::{
+    diff_summary_url, metadata_zip_url_for_tag, LATEST_RELEASE_URL, MANIFEST_URL, METADATA_ZIP_URL,
+};
 use anyhow::{bail, Context, Result};
 use reqwest::blocking::Client;
 use reqwest::StatusCode;
@@ -142,6 +144,48 @@ pub fn fetch_manifest_json(user_agent: &str, timeout_secs: u64) -> Result<String
         user_agent,
         timeout_secs,
     )
+}
+
+pub fn extract_tag_from_release_location(location: &str) -> Option<String> {
+    let trimmed = location.trim();
+    let idx = trimmed.find("/releases/tag/")?;
+    let rest = &trimmed[idx + "/releases/tag/".len()..];
+    let tag = rest
+        .split(['?', '#', '/'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if tag.is_empty() {
+        None
+    } else {
+        Some(tag.to_string())
+    }
+}
+
+/// Lightweight zero-body HEAD request to `/releases/latest` returning the resolved release tag.
+pub fn fetch_latest_release_tag_via_redirect(user_agent: &str, timeout_secs: u64) -> Result<String> {
+    if !is_safe_https_url(LATEST_RELEASE_URL) {
+        bail!("拒絕不安全的非 HTTPS 網址：{LATEST_RELEASE_URL}");
+    }
+    let client = Client::builder()
+        .user_agent(user_agent)
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(timeout_secs))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .context("建立 HTTPS 重導向用戶端失敗")?;
+    let resp = client
+        .head(LATEST_RELEASE_URL)
+        .header(reqwest::header::CACHE_CONTROL, "no-cache")
+        .send()
+        .context("查詢最新 Release 標籤失敗")?;
+    let loc = resp
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    extract_tag_from_release_location(loc)
+        .ok_or_else(|| anyhow::anyhow!("無法從重導向標頭解析最新 Release 標籤 (HTTP {})", resp.status().as_u16()))
 }
 
 pub fn fetch_diff_summary_json(tag: &str, user_agent: &str, timeout_secs: u64) -> Result<String> {

@@ -15,6 +15,8 @@ pub mod zip_util;
 mod tests;
 
 pub const REPO_SLUG: &str = "QWQOUOT485/lets-go-cobblemon-tech";
+pub const LATEST_RELEASE_URL: &str =
+    "https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest";
 pub const MANIFEST_URL: &str =
     "https://github.com/QWQOUOT485/lets-go-cobblemon-tech/releases/latest/download/manifest.json";
 pub const METADATA_ZIP_URL: &str =
