@@ -625,7 +625,7 @@ dependencies = [
 
 [[package]]
 name = "cobblemon-cli"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -654,6 +654,22 @@ dependencies = [
  "tempfile",
  "walkdir",
  "zip",
+]
+
+[[package]]
+name = "cobblemon-publisher-gui"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "cobblemon-core",
+ "eframe",
+ "egui",
+ "image",
+ "rfd",
+ "serde_json",
+ "wgpu",
+ "winresource",
 ]
 
 [[package]]

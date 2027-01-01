@@ -1,11 +1,13 @@
-mod publish;
-
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use cobblemon_core::classify::classify_file_for_sync;
-use cobblemon_core::net::{fetch_diff_summary_json, fetch_manifest_json, head_check};
+use cobblemon_core::net::fetch_manifest_json;
 use cobblemon_core::path_safety::format_bytes;
-use cobblemon_core::schema::{DiffSummary, Manifest};
+use cobblemon_core::publish::{
+    self, detect_workspace_root, fetch_baseline_snapshot, resolve_delete_rel_path, suggest_next_tag,
+    verify_manifest_with_logger,
+};
+use cobblemon_core::schema::Manifest;
 use cobblemon_core::sync_server::{
     apply_sync_plan, build_sync_plan, load_server_sync_state, resolve_server_dir,
     rollback_from_backup,
@@ -198,25 +200,14 @@ fn pick_folder_windows(_title: &str) -> Option<PathBuf> {
     None
 }
 
-fn suggest_next_tag(current_tag: Option<&str>) -> String {
-    if let Some(tag) = current_tag {
-        if let Some(dot) = tag.rfind('.') {
-            if let Ok(n) = tag[dot + 1..].parse::<u32>() {
-                return format!("{}.{}", &tag[..dot], n + 1);
-            }
-        }
-        return format!("{tag}.1");
-    }
-    "v6.1FIX.7".to_string()
-}
-
 fn print_quick_push_preview(
     files: &[String],
     deletes: &[String],
     products_root: &Path,
     server_only: bool,
+    baseline: Option<&publish::BaselineSnapshot>,
 ) {
-    println!("\n--- 發佈內容預覽 ---");
+    println!("\n--- 發佈內容預覽（所有路徑皆轉為相對路徑，不受對方電腦安裝位置影響） ---");
     for spec in files {
         match publish::preview_overlay_mapping(spec, products_root) {
             Ok((rel, local_path, _)) => {
@@ -241,38 +232,33 @@ fn print_quick_push_preview(
             }
         }
     }
+    let prev_idx = baseline.map(|b| &b.file_index);
+    let srv_mods: &[String] = baseline
+        .map(|b| b.server_managed_mods.as_slice())
+        .unwrap_or(&[]);
     for d in deletes {
-        if server_only {
-            println!("  - [僅伺服端刪除] {d}");
-        } else {
-            println!("  - [刪除] {d}");
+        match resolve_delete_rel_path(d, prev_idx, srv_mods) {
+            Ok(norm) => {
+                let exists_tag = match prev_idx {
+                    Some(idx) if idx.keys().any(|k| k.eq_ignore_ascii_case(&norm)) => "基準內",
+                    Some(_) => "自訂/基準外",
+                    None => "未核對",
+                };
+                if server_only {
+                    println!("  - [僅伺服端刪除 / {exists_tag}] {norm}");
+                } else {
+                    println!("  - [刪除 / {exists_tag}] {norm}");
+                }
+            }
+            Err(e) => {
+                println!("  ! [刪除路徑錯誤] {d} -> {e}");
+            }
         }
     }
     if server_only {
         println!("  （純伺服端更新：玩家端免下載，0 MB）");
     }
-    println!("--------------------");
-}
-
-fn detect_workspace_root(explicit: Option<&Path>) -> Result<PathBuf> {
-    if let Some(p) = explicit {
-        return Ok(p.to_path_buf());
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        for anc in exe.ancestors() {
-            if anc.join("02_更新器與發佈工具").is_dir() {
-                return Ok(anc.to_path_buf());
-            }
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        for anc in cwd.ancestors() {
-            if anc.join("02_更新器與發佈工具").is_dir() {
-                return Ok(anc.to_path_buf());
-            }
-        }
-    }
-    Ok(PathBuf::from(r"D:\寶可夢工作"))
+    println!("----------------------------------------------------------------");
 }
 
 fn main() -> Result<()> {
@@ -294,7 +280,7 @@ fn main() -> Result<()> {
             workspace_root,
             dry_run,
         } => {
-            let ws = detect_workspace_root(workspace_root.as_deref())?;
+            let ws = detect_workspace_root(workspace_root.as_deref());
             let is_overlay = !overlay_files.is_empty()
                 || !delete_rel_paths.is_empty()
                 || !server_only_files.is_empty()
@@ -376,21 +362,26 @@ fn main() -> Result<()> {
             notes,
             dry_run,
         } => {
-            let ws = detect_workspace_root(None)?;
+            let ws = detect_workspace_root(None);
             let products_root = ws.join("05_成品區");
+            let baseline =
+                fetch_baseline_snapshot(cobblemon_core::REPO_SLUG, "v6.1FIX", &ws, USER_AGENT).ok();
             if files.is_empty() && deletes.is_empty() {
                 println!("=== 方可夢整合包 — 單檔／多檔快推（Rust CLI v{CLI_VERSION}） ===");
+                println!("（提示：視覺化操作更方便，也可以直接雙擊「方可夢版本發佈器.exe」）");
                 let inp = if cfg!(windows) {
-                    prompt_line("直接按 Enter 開啟檔案選擇視窗（可多選），或貼上／拖曳路徑：")
+                    prompt_line("直接按 Enter 開啟檔案選擇視窗（可多選），貼上／拖曳路徑，或輸入 - 跳過新增：")
                 } else {
-                    prompt_line("請拖曳或輸入要快推的檔案路徑（多個可用空白或分號 ; 分隔）：")
+                    prompt_line("請拖曳或輸入要快推的檔案路徑（輸入 - 跳過新增）：")
                 };
                 if inp.is_empty() && cfg!(windows) {
                     files = pick_files_windows("選擇要快推的檔案（可多選，雙端自動分流）");
-                } else if !inp.is_empty() {
+                } else if !inp.is_empty() && inp != "-" {
                     files = parse_multi_path_input(&inp);
                 }
-                let del_inp = prompt_line("要刪除的相對路徑（例如 mods/old.jar，直接 Enter 跳過）：");
+                let del_inp = prompt_line(
+                    "要刪除的舊檔（可拖曳本機檔、輸入檔名如 old.jar，或相對路徑 mods/old.jar；直接 Enter 跳過）：",
+                );
                 if !del_inp.is_empty() {
                     deletes = parse_multi_path_input(&del_inp);
                 }
@@ -399,7 +390,10 @@ fn main() -> Result<()> {
                     return Ok(());
                 }
             }
-            let latest_tag = publish::fetch_latest_github_tag(cobblemon_core::REPO_SLUG);
+            let latest_tag = baseline
+                .as_ref()
+                .map(|b| b.prev_tag.clone())
+                .or_else(|| publish::fetch_latest_github_tag(cobblemon_core::REPO_SLUG));
             let default_tag = suggest_next_tag(latest_tag.as_deref());
             let final_tag = tag.unwrap_or_else(|| {
                 let t = prompt_line(&format!("輸入版本標籤 [預設 {default_tag}]："));
@@ -410,7 +404,7 @@ fn main() -> Result<()> {
                 if n.is_empty() { None } else { Some(n) }
             });
             if !dry_run {
-                print_quick_push_preview(&files, &deletes, &products_root, false);
+                print_quick_push_preview(&files, &deletes, &products_root, false, baseline.as_ref());
                 let confirm = prompt_line(&format!("確定發佈 {final_tag} 到 GitHub？(y/N)："));
                 if !confirm.eq_ignore_ascii_case("y") && !confirm.eq_ignore_ascii_case("yes") {
                     println!("已取消發佈。");
@@ -441,21 +435,26 @@ fn main() -> Result<()> {
             notes,
             dry_run,
         } => {
-            let ws = detect_workspace_root(None)?;
+            let ws = detect_workspace_root(None);
             let products_root = ws.join("05_成品區");
+            let baseline =
+                fetch_baseline_snapshot(cobblemon_core::REPO_SLUG, "v6.1FIX", &ws, USER_AGENT).ok();
             if files.is_empty() && deletes.is_empty() {
                 println!("=== 方可夢整合包 — 純伺服端快推（玩家免下載，0 MB） ===");
+                println!("（提示：視覺化操作更方便，也可以直接雙擊「方可夢版本發佈器.exe」）");
                 let inp = if cfg!(windows) {
-                    prompt_line("直接按 Enter 開啟檔案選擇視窗（可多選），或貼上／拖曳路徑（輸入 - 跳過新增）：")
+                    prompt_line("直接按 Enter 開啟檔案選擇視窗（可多選），貼上／拖曳路徑，或輸入 - 跳過新增：")
                 } else {
-                    prompt_line("請拖曳或輸入要推送至伺服器的檔案路徑（直接 Enter 跳過新增／更新）：")
+                    prompt_line("請拖曳或輸入要推送至伺服器的檔案路徑（輸入 - 跳過新增）：")
                 };
                 if inp.is_empty() && cfg!(windows) {
                     files = pick_files_windows("選擇要快推的純伺服端檔案（可多選，玩家免下載）");
                 } else if !inp.is_empty() && inp != "-" {
                     files = parse_multi_path_input(&inp);
                 }
-                let del_inp = prompt_line("要從伺服器刪除的相對路徑（例如 mods/old.jar，直接 Enter 跳過）：");
+                let del_inp = prompt_line(
+                    "要從伺服器刪除的舊檔（可拖曳本機檔、輸入檔名或相對路徑；直接 Enter 跳過）：",
+                );
                 if !del_inp.is_empty() {
                     deletes = parse_multi_path_input(&del_inp);
                 }
@@ -464,7 +463,10 @@ fn main() -> Result<()> {
                     return Ok(());
                 }
             }
-            let latest_tag = publish::fetch_latest_github_tag(cobblemon_core::REPO_SLUG);
+            let latest_tag = baseline
+                .as_ref()
+                .map(|b| b.prev_tag.clone())
+                .or_else(|| publish::fetch_latest_github_tag(cobblemon_core::REPO_SLUG));
             let default_tag = suggest_next_tag(latest_tag.as_deref());
             let final_tag = tag.unwrap_or_else(|| {
                 let t = prompt_line(&format!("輸入版本標籤 [預設 {default_tag}]："));
@@ -475,7 +477,7 @@ fn main() -> Result<()> {
                 if n.is_empty() { None } else { Some(n) }
             });
             if !dry_run {
-                print_quick_push_preview(&files, &deletes, &products_root, true);
+                print_quick_push_preview(&files, &deletes, &products_root, true, baseline.as_ref());
                 let confirm = prompt_line(&format!("確定發佈純伺服端補丁 {final_tag} 到 GitHub？(y/N)："));
                 if !confirm.eq_ignore_ascii_case("y") && !confirm.eq_ignore_ascii_case("yes") {
                     println!("已取消發佈。");
@@ -596,61 +598,7 @@ fn main() -> Result<()> {
         }
 
         Commands::VerifyManifest => {
-            let raw = fetch_manifest_json(USER_AGENT, 25)?;
-            let manifest: Manifest = serde_json::from_str(&raw)?;
-            println!("Tag: {} ({})", manifest.tag, manifest.version_name);
-            println!("BaseTag: {}", manifest.base_tag);
-            println!(
-                "ManagedMods: {} | ServerManagedMods: {}",
-                manifest.managed_mods.len(),
-                manifest.server_managed_mods.len()
-            );
-            let mut failed = 0usize;
-            if let Some(ref u) = manifest.updater_exe {
-                let (ok, info) = head_check(&u.url, USER_AGENT);
-                println!("  [{}] Client Updater v{}: {info}", if ok { "OK" } else { "FAIL" }, u.version);
-                if !ok {
-                    failed += 1;
-                }
-            }
-            if let Some(ref su) = manifest.server_updater_exe {
-                let (ok, info) = head_check(&su.url, USER_AGENT);
-                println!("  [{}] Server Updater v{}: {info}", if ok { "OK" } else { "FAIL" }, su.version);
-                if !ok {
-                    failed += 1;
-                }
-            }
-            for p in &manifest.patches {
-                if p.url.is_empty() {
-                    continue;
-                }
-                let (ok, info) = head_check(&p.url, USER_AGENT);
-                println!("  [{}] Client Patch {} ({} -> {}): {info}", if ok { "OK" } else { "FAIL" }, p.file_name, p.from_tag, p.to_tag);
-                if !ok {
-                    failed += 1;
-                }
-            }
-            if let Ok(diff_raw) = fetch_diff_summary_json(&manifest.tag, USER_AGENT, 25) {
-                if let Ok(diff) = serde_json::from_str::<DiffSummary>(&diff_raw) {
-                    for dp in &diff.patches {
-                        if dp.url.is_empty() {
-                            continue;
-                        }
-                        if manifest.patches.iter().any(|mp| mp.url == dp.url) {
-                            continue;
-                        }
-                        let (ok, info) = head_check(&dp.url, USER_AGENT);
-                        println!("  [{}] Split Patch {} ({} -> {}): {info}", if ok { "OK" } else { "FAIL" }, dp.file_name, dp.from_tag, dp.to_tag);
-                        if !ok {
-                            failed += 1;
-                        }
-                    }
-                }
-            }
-            if failed > 0 {
-                bail!("Manifest 驗證失敗：{failed} 個資源無法存取。");
-            }
-            println!("ALL OK");
+            verify_manifest_with_logger(USER_AGENT, |line| println!("{line}"))?;
         }
     }
 

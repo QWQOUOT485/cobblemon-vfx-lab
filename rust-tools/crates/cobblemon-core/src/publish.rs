@@ -1,21 +1,45 @@
-use anyhow::{bail, Result};
-use chrono::Utc;
-use cobblemon_core::classify::{classify_file_for_sync, get_diff_group, is_excluded_rel_path};
-use cobblemon_core::hash::{build_file_index_parallel, compute_sha256};
-use cobblemon_core::path_safety::{normalize_safe_rel_path, strip_bom, write_text_utf8_no_bom};
-use cobblemon_core::protection::server::DEFAULT_PROTECTED_SERVER_PATHS;
-use cobblemon_core::release_download_base_url_for_repo;
-use cobblemon_core::schema::{
+use crate::classify::{classify_file_for_sync, get_diff_group, is_excluded_rel_path};
+use crate::hash::{build_file_index_parallel, compute_sha256};
+use crate::net::{fetch_bytes, fetch_diff_summary_json, fetch_manifest_json, fresh_url, head_check};
+use crate::path_safety::{normalize_safe_rel_path, strip_bom, write_text_utf8_no_bom};
+use crate::protection::server::DEFAULT_PROTECTED_SERVER_PATHS;
+use crate::schema::{
     DiffPatchMeta, DiffSummary, FileIndex, FileIndexEntry, Manifest, PatchInfo, ServerActions,
     SyncActionItem, UpdaterExeInfo,
 };
-use cobblemon_core::sync_client::resolve_version_dir;
-use cobblemon_core::zip_util::{build_patch_zip, pack_metadata_zip, read_zip_text_entry};
+use crate::sync_client::resolve_version_dir;
+use crate::zip_util::{build_patch_zip, pack_metadata_zip, read_zip_text_entry};
+use crate::{metadata_zip_url_for_tag, release_download_base_url_for_repo, METADATA_ZIP_URL};
+use anyhow::{bail, Result};
+use chrono::Utc;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+const KNOWN_GAME_SUBFOLDERS: &[&str] = &[
+    "mods",
+    "resourcepacks",
+    "config",
+    "global_packs",
+    "defaultconfigs",
+    "kubejs",
+    "shaderpacks",
+    "datapacks",
+];
+
+#[derive(Clone, Debug)]
+pub struct BaselineSnapshot {
+    pub prev_tag: String,
+    pub manifest: Option<Manifest>,
+    pub file_index: FileIndex,
+    pub server_managed_mods: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
 pub struct PublishOptions {
     pub source_dir: Option<PathBuf>,
     pub overlay_files: Vec<String>,
@@ -32,8 +56,67 @@ pub struct PublishOptions {
     pub dry_run: bool,
 }
 
+#[derive(Clone, Debug)]
+pub struct PublishResult {
+    pub tag: String,
+    pub version_name: String,
+    pub out_dir: PathBuf,
+    pub release_url: Option<String>,
+    pub client_patch_size: u64,
+    pub server_patch_size: u64,
+    pub added_count: usize,
+    pub modified_count: usize,
+    pub deleted_count: usize,
+}
+
+fn new_hidden_command(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+pub fn suggest_next_tag(latest_tag: Option<&str>) -> String {
+    if let Some(tag) = latest_tag {
+        let trimmed = tag.trim();
+        if !trimmed.is_empty() {
+            if let Some(dot) = trimmed.rfind('.') {
+                if let Ok(n) = trimmed[dot + 1..].parse::<u32>() {
+                    return format!("{}.{}", &trimmed[..dot], n + 1);
+                }
+            }
+            return format!("{trimmed}.1");
+        }
+    }
+    "v6.1FIX.1".to_string()
+}
+
+pub fn detect_workspace_root(explicit: Option<&Path>) -> PathBuf {
+    if let Some(p) = explicit {
+        return p.to_path_buf();
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        for anc in exe.ancestors() {
+            if anc.join("02_更新器與發佈工具").is_dir() {
+                return anc.to_path_buf();
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        for anc in cwd.ancestors() {
+            if anc.join("02_更新器與發佈工具").is_dir() {
+                return anc.to_path_buf();
+            }
+        }
+    }
+    PathBuf::from(r"D:\寶可夢工作")
+}
+
 pub fn fetch_latest_github_tag(repo: &str) -> Option<String> {
-    let out = Command::new("gh")
+    let out = new_hidden_command("gh")
         .args(["release", "view", "--repo", repo, "--json", "tagName"])
         .output()
         .ok()?;
@@ -48,13 +131,10 @@ pub fn fetch_latest_github_tag(repo: &str) -> Option<String> {
 
 #[cfg(windows)]
 fn read_exe_product_version(exe_path: &Path) -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
     let escaped = exe_path.to_string_lossy().replace('\'', "''");
     let script = format!("(Get-Item -LiteralPath '{escaped}').VersionInfo.ProductVersion");
-    let out = Command::new("powershell.exe")
+    let out = new_hidden_command("powershell.exe")
         .args(["-NoProfile", "-Command", &script])
-        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .ok()?;
     if !out.status.success() {
@@ -168,13 +248,307 @@ fn resolve_overlay_mapping(
     Ok((rel_path, full_local, file_name))
 }
 
-fn load_previous_baseline(
+fn find_leaf_match(
+    leaf: &str,
+    prev_index: Option<&FileIndex>,
+    server_managed_mods: &[String],
+) -> Option<String> {
+    let leaf_lower = leaf.to_lowercase();
+    if let Some(idx) = prev_index {
+        let mut matches: Vec<&String> = idx
+            .keys()
+            .filter(|k| {
+                k.rsplit('/')
+                    .next()
+                    .map(|n| n.eq_ignore_ascii_case(&leaf_lower))
+                    .unwrap_or(false)
+            })
+            .collect();
+        if matches.len() == 1 {
+            return Some(matches[0].clone());
+        }
+        if matches.len() > 1 {
+            matches.sort();
+            if let Some(in_mods) = matches
+                .iter()
+                .find(|k| k.to_lowercase().starts_with("mods/"))
+            {
+                return Some((*in_mods).clone());
+            }
+            return Some(matches[0].clone());
+        }
+    }
+    if let Some(srv_mod) = server_managed_mods
+        .iter()
+        .find(|m| m.eq_ignore_ascii_case(&leaf_lower))
+    {
+        return Some(format!("mods/{srv_mod}"));
+    }
+    None
+}
+
+/// Converts a user-supplied delete entry (full local path, bare filename, or relative path)
+/// into a safe, portable relative path suitable for manifests across all player/server machines.
+pub fn resolve_delete_rel_path(
+    raw: &str,
+    prev_index: Option<&FileIndex>,
+    server_managed_mods: &[String],
+) -> Result<String> {
+    let trimmed = raw.trim().trim_matches('"').trim();
+    if trimmed.is_empty() {
+        bail!("刪除路徑不可為空。");
+    }
+    let slashed = trimmed.replace('\\', "/");
+
+    let looks_absolute = slashed.contains(':')
+        || slashed.starts_with('/')
+        || Path::new(trimmed).is_absolute();
+
+    let candidate = if looks_absolute {
+        let lower = slashed.to_lowercase();
+        let mut extracted: Option<String> = None;
+        for folder in KNOWN_GAME_SUBFOLDERS {
+            let needle = format!("/{folder}/");
+            if let Some(pos) = lower.rfind(&needle) {
+                extracted = Some(slashed[pos + 1..].to_string());
+                break;
+            }
+        }
+        if let Some(sub) = extracted {
+            sub
+        } else {
+            let leaf = slashed.rsplit('/').next().unwrap_or("").trim();
+            if leaf.is_empty() {
+                bail!("無法從絕對路徑推斷檔名：{raw}");
+            }
+            if let Some(found) = find_leaf_match(leaf, prev_index, server_managed_mods) {
+                found
+            } else {
+                let leaf_lower = leaf.to_lowercase();
+                if leaf_lower.ends_with(".jar") {
+                    format!("mods/{leaf}")
+                } else if leaf_lower.ends_with(".zip") {
+                    format!("resourcepacks/{leaf}")
+                } else {
+                    bail!("無法從本機路徑推斷遊戲相對路徑（請放入 mods/ 等資料夾內或直接輸入如 config/xxx）：{raw}");
+                }
+            }
+        }
+    } else if !slashed.contains('/') {
+        if slashed == "." || slashed == ".." {
+            bail!("目標路徑不可包含 '.' 或 '..'：{raw}");
+        }
+        if let Some(found) = find_leaf_match(&slashed, prev_index, server_managed_mods) {
+            found
+        } else {
+            let lower = slashed.to_lowercase();
+            if lower.ends_with(".jar") {
+                format!("mods/{slashed}")
+            } else if lower.ends_with(".zip") {
+                format!("resourcepacks/{slashed}")
+            } else {
+                slashed
+            }
+        }
+    } else {
+        slashed
+    };
+
+    let norm = normalize_safe_rel_path(&candidate)?;
+    if let Some(idx) = prev_index {
+        let norm_lower = norm.to_lowercase();
+        if let Some((canon_key, _)) = idx.iter().find(|(k, _)| k.to_lowercase() == norm_lower) {
+            return Ok(canon_key.clone());
+        }
+    }
+    Ok(norm)
+}
+
+pub fn load_fallback_server_managed_mods(workspace_root: &Path) -> Vec<String> {
+    let srv_zone = workspace_root.join("06_伺服器專區");
+    if !srv_zone.is_dir() {
+        return Vec::new();
+    }
+    let mut bls: Vec<PathBuf> = std::fs::read_dir(&srv_zone)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .map(|n| {
+                    let s = n.to_string_lossy();
+                    s.starts_with("server-baseline-") && s.ends_with(".json")
+                })
+                .unwrap_or(false)
+        })
+        .collect();
+    bls.sort();
+    if let Some(bl_path) = bls.last() {
+        if let Ok(txt) = std::fs::read_to_string(bl_path) {
+            if let Ok(val) = serde_json::from_str::<Value>(strip_bom(&txt)) {
+                if let Some(arr) = val.get("serverManagedMods").and_then(|v| v.as_array()) {
+                    return arr
+                        .iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect();
+                }
+            }
+        }
+    }
+    Vec::new()
+}
+
+pub fn fetch_baseline_snapshot(
+    repo: &str,
+    base_tag: &str,
+    workspace_root: &Path,
+    user_agent: &str,
+) -> Result<BaselineSnapshot> {
+    let tools_dir = workspace_root.join("02_更新器與發佈工具");
+    let baselines_dir = tools_dir.join("baselines");
+
+    // 1. Try direct HTTPS fetch of metadata.zip (fast, no gh dependency needed for reading).
+    let meta_url = if repo.eq_ignore_ascii_case(crate::REPO_SLUG) {
+        METADATA_ZIP_URL.to_string()
+    } else {
+        format!("https://github.com/{}/releases/latest/download/metadata.zip", repo.trim().trim_matches('/'))
+    };
+    if let Ok(bytes) = fetch_bytes(&fresh_url(&meta_url), user_agent, 25) {
+        if let Ok(m_txt) = read_zip_text_entry(&bytes, "manifest.json") {
+            if let Ok(prev_manifest) = serde_json::from_str::<Manifest>(strip_bom(&m_txt)) {
+                let idx_txt = read_zip_text_entry(&bytes, "file-index.json").ok().or_else(|| {
+                    std::fs::read_to_string(baselines_dir.join(format!("{}_file-index.json", prev_manifest.tag))).ok()
+                });
+                if let Some(it) = idx_txt {
+                    if let Ok(prev_index) = serde_json::from_str::<FileIndex>(strip_bom(&it)) {
+                        let srv_mods = if !prev_manifest.server_managed_mods.is_empty() {
+                            prev_manifest.server_managed_mods.clone()
+                        } else {
+                            load_fallback_server_managed_mods(workspace_root)
+                        };
+                        return Ok(BaselineSnapshot {
+                            prev_tag: prev_manifest.tag.clone(),
+                            manifest: Some(prev_manifest),
+                            file_index: prev_index,
+                            server_managed_mods: srv_mods,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Fallback to `gh release view` + `gh release download` (works for private repos or fresh CDN).
+    if let Some(cand_tag) = fetch_latest_github_tag(repo) {
+        let tag_meta_url = if repo.eq_ignore_ascii_case(crate::REPO_SLUG) {
+            metadata_zip_url_for_tag(&cand_tag)
+        } else {
+            format!(
+                "https://github.com/{}/releases/download/{cand_tag}/metadata.zip",
+                repo.trim().trim_matches('/')
+            )
+        };
+        if let Ok(bytes) = fetch_bytes(&fresh_url(&tag_meta_url), user_agent, 25) {
+            if let Ok(m_txt) = read_zip_text_entry(&bytes, "manifest.json") {
+                if let Ok(prev_manifest) = serde_json::from_str::<Manifest>(strip_bom(&m_txt)) {
+                    let idx_txt = read_zip_text_entry(&bytes, "file-index.json").ok().or_else(|| {
+                        std::fs::read_to_string(baselines_dir.join(format!("{cand_tag}_file-index.json"))).ok()
+                    });
+                    if let Some(it) = idx_txt {
+                        if let Ok(prev_index) = serde_json::from_str::<FileIndex>(strip_bom(&it)) {
+                            let srv_mods = if !prev_manifest.server_managed_mods.is_empty() {
+                                prev_manifest.server_managed_mods.clone()
+                            } else {
+                                load_fallback_server_managed_mods(workspace_root)
+                            };
+                            return Ok(BaselineSnapshot {
+                                prev_tag: cand_tag,
+                                manifest: Some(prev_manifest),
+                                file_index: prev_index,
+                                server_managed_mods: srv_mods,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        let tmp_dl = std::env::temp_dir().join(format!("cobblemon_baseline_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dl);
+        let _ = std::fs::create_dir_all(&tmp_dl);
+        let dl_meta = new_hidden_command("gh")
+            .args([
+                "release",
+                "download",
+                &cand_tag,
+                "--repo",
+                repo,
+                "-p",
+                "metadata.zip",
+                "-D",
+                &tmp_dl.to_string_lossy(),
+                "--clobber",
+            ])
+            .output();
+        if let Ok(out) = dl_meta {
+            let meta_zip = tmp_dl.join("metadata.zip");
+            if out.status.success() && meta_zip.is_file() {
+                if let Ok(bytes) = std::fs::read(&meta_zip) {
+                    let _ = std::fs::remove_dir_all(&tmp_dl);
+                    if let Ok(m_txt) = read_zip_text_entry(&bytes, "manifest.json") {
+                        if let Ok(prev_manifest) = serde_json::from_str::<Manifest>(strip_bom(&m_txt)) {
+                            let idx_txt = read_zip_text_entry(&bytes, "file-index.json").ok().or_else(|| {
+                                std::fs::read_to_string(baselines_dir.join(format!("{cand_tag}_file-index.json"))).ok()
+                            });
+                            if let Some(it) = idx_txt {
+                                if let Ok(prev_index) = serde_json::from_str::<FileIndex>(strip_bom(&it)) {
+                                    let srv_mods = if !prev_manifest.server_managed_mods.is_empty() {
+                                        prev_manifest.server_managed_mods.clone()
+                                    } else {
+                                        load_fallback_server_managed_mods(workspace_root)
+                                    };
+                                    return Ok(BaselineSnapshot {
+                                        prev_tag: cand_tag,
+                                        manifest: Some(prev_manifest),
+                                        file_index: prev_index,
+                                        server_managed_mods: srv_mods,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dl);
+    }
+
+    // 3. Local baseline fallback
+    let local_bl = tools_dir.join(format!("baseline_{base_tag}_file-index.json"));
+    if local_bl.is_file() {
+        let txt = std::fs::read_to_string(&local_bl)?;
+        let idx: FileIndex = serde_json::from_str(strip_bom(&txt))?;
+        return Ok(BaselineSnapshot {
+            prev_tag: base_tag.to_string(),
+            manifest: None,
+            file_index: idx,
+            server_managed_mods: load_fallback_server_managed_mods(workspace_root),
+        });
+    }
+
+    bail!("找不到任何舊版索引（GitHub 無發佈且缺少 {}）。", local_bl.display());
+}
+
+fn load_previous_baseline<F: FnMut(&str)>(
     repo: &str,
     tag: &str,
     base_tag: &str,
     baselines_dir: &Path,
     tools_dir: &Path,
     stage_root: &Path,
+    log: &mut F,
 ) -> Result<(String, Option<Manifest>, FileIndex)> {
     if let Some(cand_tag) = fetch_latest_github_tag(repo) {
         if cand_tag.eq_ignore_ascii_case(tag) {
@@ -182,7 +556,7 @@ fn load_previous_baseline(
         }
         let prev_dl = stage_root.join("prev");
         std::fs::create_dir_all(&prev_dl)?;
-        let dl_meta = Command::new("gh")
+        let dl_meta = new_hidden_command("gh")
             .args([
                 "release",
                 "download",
@@ -207,7 +581,7 @@ fn load_previous_baseline(
                 });
                 if let Some(it) = idx_txt {
                     let prev_index: FileIndex = serde_json::from_str(strip_bom(&it))?;
-                    println!("  使用 GitHub 上一版 metadata.zip：{cand_tag}");
+                    log(&format!("  使用 GitHub 上一版 metadata.zip：{cand_tag}"));
                     return Ok((cand_tag, Some(prev_manifest), prev_index));
                 }
             }
@@ -218,7 +592,7 @@ fn load_previous_baseline(
     if local_bl.is_file() {
         let txt = std::fs::read_to_string(&local_bl)?;
         let idx: FileIndex = serde_json::from_str(strip_bom(&txt))?;
-        println!("  使用本機基準索引：{} ({base_tag})", local_bl.display());
+        log(&format!("  使用本機基準索引：{} ({base_tag})", local_bl.display()));
         return Ok((base_tag.to_string(), None, idx));
     }
 
@@ -254,7 +628,7 @@ fn build_server_sync_markdown(
     let mut sb = String::new();
     sb.push_str(&format!("# 伺服器同步清單：{ver_name} ({to_tag})\n\n"));
     sb.push_str(&format!(
-        "> 本文件由 `cobblemon-cli`（Rust v{}，雙包自動拆分模式）自動產生，供**另一台電腦上的 AI／管理員**精準更新伺服器使用。\n",
+        "> 本文件由 `cobblemon-core`（v{}，雙包自動拆分模式）自動產生，供**另一台電腦上的 AI／管理員**精準更新伺服器使用。\n",
         env!("CARGO_PKG_VERSION")
     ));
     sb.push_str("> 請注意：本整合包啟用了 `global_packs.toml` 將 `resourcepacks/` 列為全域資料包來源，因此**雙用資源包（含 `data/`）與 `config/`、`global_packs/` 都可能影響伺服端邏輯**，只更新 `mods/` 不算更新完成！\n\n");
@@ -359,27 +733,47 @@ fn get_index_entry_ci<'a>(map: &'a FileIndex, rel: &str) -> Option<&'a FileIndex
     })
 }
 
-fn upload_with_retry(tag: &str, file_path: &Path, repo: &str) -> Result<()> {
+fn run_gh_captured<F: FnMut(&str)>(args: &[String], log: &mut F) -> Result<()> {
+    let out = new_hidden_command("gh").args(args).output()?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for line in stdout.lines() {
+        let t = line.trim();
+        if !t.is_empty() {
+            log(&format!("  {t}"));
+        }
+    }
+    for line in stderr.lines() {
+        let t = line.trim();
+        if !t.is_empty() {
+            log(&format!("  [gh] {t}"));
+        }
+    }
+    if !out.status.success() {
+        bail!("gh 指令執行失敗（exit {:?}）：{}", out.status.code(), stderr.trim());
+    }
+    Ok(())
+}
+
+fn upload_with_retry<F: FnMut(&str)>(tag: &str, file_path: &Path, repo: &str, log: &mut F) -> Result<()> {
+    let fname = file_path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
     for attempt in 1..=3 {
         let sz_mb = std::fs::metadata(file_path)?.len() as f64 / (1024.0 * 1024.0);
-        println!(
-            "  上傳 {} ({:.1} MB) [第 {} 次嘗試]...",
-            file_path.file_name().unwrap_or_default().to_string_lossy(),
-            sz_mb,
-            attempt
-        );
-        let status = Command::new("gh")
-            .args([
-                "release",
-                "upload",
-                tag,
-                &file_path.to_string_lossy(),
-                "--repo",
-                repo,
-                "--clobber",
-            ])
-            .status()?;
-        if status.success() {
+        log(&format!("  上傳 {fname} ({sz_mb:.1} MB) [第 {attempt} 次嘗試]..."));
+        let args = vec![
+            "release".to_string(),
+            "upload".to_string(),
+            tag.to_string(),
+            file_path.to_string_lossy().to_string(),
+            "--repo".to_string(),
+            repo.to_string(),
+            "--clobber".to_string(),
+        ];
+        if run_gh_captured(&args, log).is_ok() {
             return Ok(());
         }
         std::thread::sleep(std::time::Duration::from_secs(5 * attempt as u64));
@@ -387,7 +781,14 @@ fn upload_with_retry(tag: &str, file_path: &Path, repo: &str) -> Result<()> {
     bail!("上傳多次失敗：{}", file_path.display());
 }
 
-pub fn run_publish(opts: PublishOptions) -> Result<()> {
+pub fn run_publish(opts: PublishOptions) -> Result<PublishResult> {
+    run_publish_with_logger(opts, |line| println!("{line}"))
+}
+
+pub fn run_publish_with_logger<F: FnMut(&str)>(
+    opts: PublishOptions,
+    mut log: F,
+) -> Result<PublishResult> {
     let tools_dir = opts.workspace_root.join("02_更新器與發佈工具");
     let baselines_dir = tools_dir.join("baselines");
     let products_root = opts.workspace_root.join("05_成品區");
@@ -444,20 +845,20 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
     });
     std::fs::create_dir_all(&final_out_dir)?;
 
-    println!("============================================================");
+    log("============================================================");
     if is_overlay {
-        println!("  方可夢整合包 — Rust CLI 快推模式（免重封底包）");
+        log("  方可夢整合包 — 快推模式（免重封底包）");
     } else {
-        println!("  方可夢整合包 — Rust CLI 純增量補丁發佈工具");
+        log("  方可夢整合包 — 純增量補丁發佈工具");
     }
-    println!(
+    log(&format!(
         "  標籤：{tag} | 基準：{} | 名稱：{version_name}{}",
         opts.base_tag,
         if opts.dry_run { " [DryRun]" } else { "" }
-    );
-    println!("============================================================");
+    ));
+    log("============================================================");
 
-    println!("[1/4] 讀取基準舊版索引...");
+    log("[1/4] 讀取基準舊版索引...");
     let (prev_tag, prev_manifest, prev_index) = load_previous_baseline(
         &opts.repo,
         &tag,
@@ -465,13 +866,20 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
         &baselines_dir,
         &tools_dir,
         &stage_root,
+        &mut log,
     )?;
+
+    let fallback_srv_mods = prev_manifest
+        .as_ref()
+        .map(|m| m.server_managed_mods.clone())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| load_fallback_server_managed_mods(&opts.workspace_root));
 
     let file_index: FileIndex;
     let effective_src_dir: PathBuf;
 
     if is_overlay {
-        println!("[2/4] 正在以 {prev_tag} 索引為基底套用快推檔案...");
+        log(&format!("[2/4] 正在以 {prev_tag} 索引為基底套用快推檔案..."));
         let mut idx_map = prev_index.clone();
         let overlay_root = stage_root.join("overlay_root");
         std::fs::create_dir_all(&overlay_root)?;
@@ -490,21 +898,26 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
             let sha = compute_sha256(&dst)?;
             remove_index_key_ci(&mut idx_map, &rel);
             idx_map.insert(rel.clone(), FileIndexEntry { sha256: sha, size: sz });
-            println!("  + Overlay: {rel} ({:.2} MB)", sz as f64 / (1024.0 * 1024.0));
+            log(&format!(
+                "  + Overlay: {rel} ({:.2} MB)",
+                sz as f64 / (1024.0 * 1024.0)
+            ));
         }
 
         for del_raw in &opts.delete_rel_paths {
-            let del_rel = normalize_safe_rel_path(del_raw)?;
+            let del_rel = resolve_delete_rel_path(del_raw, Some(&prev_index), &fallback_srv_mods)?;
             if remove_index_key_ci(&mut idx_map, &del_rel) {
-                println!("  - Delete: {del_rel}");
+                log(&format!("  - Delete: {del_rel}"));
             } else {
-                println!("  ⚠️  警告：基準索引 ({prev_tag}) 中找不到要刪除的路徑：{del_rel}");
+                log(&format!(
+                    "  [警告] 基準索引 ({prev_tag}) 中找不到要刪除的路徑：{del_rel}"
+                ));
             }
         }
         file_index = idx_map;
         effective_src_dir = overlay_root;
     } else {
-        println!("[2/4] 正在使用 Rayon 平行計算版本資料夾 SHA-256 索引...");
+        log("[2/4] 正在使用 Rayon 平行計算版本資料夾 SHA-256 索引...");
         let src_dir = src_ver_dir_opt.unwrap();
         let vn_ref = src_ver_name.clone();
         file_index = build_file_index_parallel(&src_dir, |rel| {
@@ -526,10 +939,14 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
     let file_index_json = serde_json::to_string_pretty(&file_index)?;
     let file_index_path = final_out_dir.join("file-index.json");
     write_text_utf8_no_bom(&file_index_path, &file_index_json)?;
-    println!("  索引完成：共 {} 檔（mods={}）", file_index.len(), managed_mods.len());
+    log(&format!(
+        "  索引完成：共 {} 檔（mods={}）",
+        file_index.len(),
+        managed_mods.len()
+    ));
 
     // Diff calculation
-    println!("[3/4] 正在計算差異並打包純增量補丁...");
+    log("[3/4] 正在計算差異並打包純增量補丁...");
     let mut added: Vec<String> = Vec::new();
     let mut modified: Vec<String> = Vec::new();
     let mut deleted: Vec<String> = Vec::new();
@@ -567,6 +984,12 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
         bail!("所有指定檔案與上一版 ({prev_tag}) 完全相同，無須發佈。");
     }
 
+    let mut srv_deletes_norm = Vec::new();
+    for sd_raw in &opts.server_only_delete_rel_paths {
+        let sd_rel = resolve_delete_rel_path(sd_raw, Some(&prev_index), &fallback_srv_mods)?;
+        srv_deletes_norm.push(sd_rel);
+    }
+
     let release_notes = match opts.release_notes.filter(|s| !s.trim().is_empty()) {
         Some(n) => n,
         None => {
@@ -581,8 +1004,8 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
                 let names: Vec<_> = opts.server_only_files.iter().filter_map(|s| Path::new(s.split('=').next_back().unwrap_or(s)).file_name().map(|n| n.to_string_lossy().to_string())).collect();
                 lines.push(format!("• 純伺服端更新（玩家免下載）：{}", names.join("、")));
             }
-            if !opts.server_only_delete_rel_paths.is_empty() {
-                lines.push(format!("• 移除純伺服端舊檔：{}", opts.server_only_delete_rel_paths.join("、")));
+            if !srv_deletes_norm.is_empty() {
+                lines.push(format!("• 移除純伺服端舊檔：{}", srv_deletes_norm.join("、")));
             }
             if lines.is_empty() {
                 lines.push(format!("• {version_name} 常規維護與檔案同步"));
@@ -668,7 +1091,7 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
         }
     }
 
-    // Pre-check server-only files against prev_index to prevent duplicate releases (e.g., v6.1FIX.6 -> v6.1FIX.7)
+    // Pre-check server-only files against prev_index to prevent duplicate releases
     let mut resolved_server_only: Vec<(String, PathBuf, u64, String, bool)> = Vec::new();
     for spec in &opts.server_only_files {
         let (rel, local_path, _) = resolve_overlay_mapping(spec, &products_root)?;
@@ -678,7 +1101,7 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
             .map(|old| old.sha256.eq_ignore_ascii_case(&sha))
             .unwrap_or(false);
         if is_dup {
-            println!("  ⚠️  警告：{rel} 內容與上一版 ({prev_tag}) 完全相同！");
+            log(&format!("  [警告] {rel} 內容與上一版 ({prev_tag}) 完全相同！"));
         }
         resolved_server_only.push((rel, local_path, sz, sha, is_dup));
     }
@@ -686,7 +1109,7 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
     if added.is_empty()
         && modified.is_empty()
         && deleted.is_empty()
-        && opts.server_only_delete_rel_paths.is_empty()
+        && srv_deletes_norm.is_empty()
         && !resolved_server_only.is_empty()
         && resolved_server_only.iter().all(|(_, _, _, _, is_dup)| *is_dup)
     {
@@ -714,7 +1137,10 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
             size: sz,
         });
         *group_stats.entry(get_diff_group(&rel).to_string()).or_insert(0) += 1;
-        println!("  + [Server-Only] {rel} ({:.2} MB)", sz as f64 / (1024.0 * 1024.0));
+        log(&format!(
+            "  + [Server-Only] {rel} ({:.2} MB)",
+            sz as f64 / (1024.0 * 1024.0)
+        ));
     }
 
     // Build client split patch (only if client has files)
@@ -732,10 +1158,14 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
             sha256: sha.clone(),
             size: sz,
         });
-        println!("  [Client Patch] {client_patch_name} ({} 檔, {:.2} MB)", client_zip_files.len(), sz as f64 / (1024.0 * 1024.0));
+        log(&format!(
+            "  [Client Patch] {client_patch_name} ({} 檔, {:.2} MB)",
+            client_zip_files.len(),
+            sz as f64 / (1024.0 * 1024.0)
+        ));
         (sz, sha, url)
     } else {
-        println!("  [Client Patch] 無客戶端檔案變更，略過打包（玩家免下載）");
+        log("  [Client Patch] 無客戶端檔案變更，略過打包（玩家免下載）");
         (0, String::new(), String::new())
     };
 
@@ -754,10 +1184,14 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
             sha256: sha.clone(),
             size: sz,
         });
-        println!("  [Server Patch] {server_patch_name} ({} 檔, {:.2} MB)", server_zip_files.len(), sz as f64 / (1024.0 * 1024.0));
+        log(&format!(
+            "  [Server Patch] {server_patch_name} ({} 檔, {:.2} MB)",
+            server_zip_files.len(),
+            sz as f64 / (1024.0 * 1024.0)
+        ));
         (sz, sha, url)
     } else {
-        println!("  [Server Patch] 無伺服端檔案變更，略過打包（免停服同步）");
+        log("  [Server Patch] 無伺服端檔案變更，略過打包（免停服同步）");
         (0, String::new(), String::new())
     };
 
@@ -796,21 +1230,19 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
         }
     };
 
-    let mut srv_deletes_norm = Vec::new();
-    for sd_raw in &opts.server_only_delete_rel_paths {
-        let sd_rel = normalize_safe_rel_path(sd_raw)?;
-        srv_deletes_norm.push(sd_rel.clone());
+    for sd_rel in &srv_deletes_norm {
+        log(&format!("  - [Server-Only Delete] {sd_rel}"));
         server_delete.push(SyncActionItem {
             source_patch: server_patch_name.clone(),
             path: sd_rel.clone(),
             change: "deleted".to_string(),
-            category: get_diff_group(&sd_rel).to_string(),
+            category: get_diff_group(sd_rel).to_string(),
             scope: "server-only".to_string(),
             reason: "移除純伺服端舊檔（玩家端無需處理）".to_string(),
             sha256: String::new(),
             size: 0,
         });
-        *group_stats.entry(get_diff_group(&sd_rel).to_string()).or_insert(0) += 1;
+        *group_stats.entry(get_diff_group(sd_rel).to_string()).or_insert(0) += 1;
     }
 
     // Authoritative serverManagedMods
@@ -826,42 +1258,9 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
             map.insert(lower, name);
         }
     }
-    if let Some(ref pm) = prev_manifest {
-        for m in &pm.server_managed_mods {
-            if !m.trim().is_empty() {
-                add_srv_mod(&mut srv_managed_set, &mut srv_managed_case_map, m.trim().to_string());
-            }
-        }
-    }
-    if srv_managed_set.is_empty() {
-        let srv_zone = opts.workspace_root.join("06_伺服器專區");
-        if srv_zone.is_dir() {
-            let mut bls: Vec<_> = std::fs::read_dir(&srv_zone)?
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| {
-                    p.file_name()
-                        .map(|n| {
-                            let s = n.to_string_lossy();
-                            s.starts_with("server-baseline-") && s.ends_with(".json")
-                        })
-                        .unwrap_or(false)
-                })
-                .collect();
-            bls.sort();
-            if let Some(bl_path) = bls.last() {
-                if let Ok(txt) = std::fs::read_to_string(bl_path) {
-                    if let Ok(val) = serde_json::from_str::<Value>(strip_bom(&txt)) {
-                        if let Some(arr) = val.get("serverManagedMods").and_then(|v| v.as_array()) {
-                            for item in arr {
-                                if let Some(s) = item.as_str() {
-                                    add_srv_mod(&mut srv_managed_set, &mut srv_managed_case_map, s.to_string());
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+    for m in &fallback_srv_mods {
+        if !m.trim().is_empty() {
+            add_srv_mod(&mut srv_managed_set, &mut srv_managed_case_map, m.trim().to_string());
         }
     }
     if !srv_managed_set.is_empty() {
@@ -908,6 +1307,10 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| opts.base_tag.clone());
     let published_iso = Utc::now().to_rfc3339();
+
+    let added_count = added.len();
+    let modified_count = modified.len();
+    let deleted_count = deleted.len() + srv_deletes_norm.len();
 
     let diff_summary = DiffSummary {
         schema_version: 2,
@@ -1011,15 +1414,29 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
 
     let meta_zip_path = final_out_dir.join("metadata.zip");
     let meta_sz = pack_metadata_zip(&meta_zip_path, &manifest_json, &diff_json, &file_index_json, &sync_md)?;
-    println!("  已封裝中繼檔：metadata.zip ({:.1} KB, serverManagedMods={})", meta_sz as f64 / 1024.0, server_managed_mods.len());
+    log(&format!(
+        "  已封裝中繼檔：metadata.zip ({:.1} KB, serverManagedMods={})",
+        meta_sz as f64 / 1024.0,
+        server_managed_mods.len()
+    ));
 
     if opts.dry_run {
         let _ = std::fs::remove_dir_all(&stage_root);
-        println!("\n[DryRun] 打包完成（未上傳 GitHub）：{}", final_out_dir.display());
-        return Ok(());
+        log(&format!("[DryRun] 打包完成（未上傳 GitHub）：{}", final_out_dir.display()));
+        return Ok(PublishResult {
+            tag,
+            version_name,
+            out_dir: final_out_dir,
+            release_url: None,
+            client_patch_size: c_size,
+            server_patch_size: s_size,
+            added_count,
+            modified_count,
+            deleted_count,
+        });
     }
 
-    println!("[4/4] 正在建立 GitHub Draft Release 並上傳資產...");
+    log("[4/4] 正在建立 GitHub Draft Release 並上傳資產...");
     let upd_ver = updater_exe_info.as_ref().map(|u| u.version.as_str()).unwrap_or("3.0.0");
     let srv_ver = server_updater_exe_info.as_ref().map(|u| u.version.as_str()).unwrap_or("2.0.0");
     let notes_md = format!(
@@ -1051,21 +1468,22 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
         "--draft".into(),
     ]);
 
-    let st = Command::new("gh").args(&create_args).status()?;
-    if !st.success() {
-        bail!("建立 GitHub Draft Release 失敗");
-    }
+    run_gh_captured(&create_args, &mut log)?;
 
     for fp in &files_to_upload {
-        upload_with_retry(&tag, fp, &opts.repo)?;
+        upload_with_retry(&tag, fp, &opts.repo, &mut log)?;
     }
 
-    let pub_st = Command::new("gh")
-        .args(["release", "edit", &tag, "--repo", &opts.repo, "--draft=false", "--latest"])
-        .status()?;
-    if !pub_st.success() {
-        bail!("公開 Release 失敗");
-    }
+    let edit_args = vec![
+        "release".to_string(),
+        "edit".to_string(),
+        tag.clone(),
+        "--repo".to_string(),
+        opts.repo.clone(),
+        "--draft=false".to_string(),
+        "--latest".to_string(),
+    ];
+    run_gh_captured(&edit_args, &mut log)?;
 
     std::fs::create_dir_all(&baselines_dir)?;
     std::fs::copy(&file_index_path, baselines_dir.join(format!("{tag}_file-index.json")))?;
@@ -1073,7 +1491,78 @@ pub fn run_publish(opts: PublishOptions) -> Result<()> {
     std::fs::copy(&sync_md_path, baselines_dir.join(format!("{tag}_server-sync.md")))?;
     let _ = std::fs::remove_dir_all(&stage_root);
 
-    println!("\n發佈成功！{version_name} ({tag})");
-    println!("Release：https://github.com/{}/releases/tag/{tag}", opts.repo);
+    let url = format!("https://github.com/{}/releases/tag/{tag}", opts.repo);
+    log(&format!("發佈成功！{version_name} ({tag})"));
+    log(&format!("Release：{url}"));
+
+    Ok(PublishResult {
+        tag,
+        version_name,
+        out_dir: final_out_dir,
+        release_url: Some(url),
+        client_patch_size: c_size,
+        server_patch_size: s_size,
+        added_count,
+        modified_count,
+        deleted_count,
+    })
+}
+
+pub fn verify_manifest_with_logger<F: FnMut(&str)>(user_agent: &str, mut log: F) -> Result<()> {
+    let raw = fetch_manifest_json(user_agent, 25)?;
+    let manifest: Manifest = serde_json::from_str(&raw)?;
+    log(&format!("Tag: {} ({})", manifest.tag, manifest.version_name));
+    log(&format!("BaseTag: {}", manifest.base_tag));
+    log(&format!(
+        "ManagedMods: {} | ServerManagedMods: {}",
+        manifest.managed_mods.len(),
+        manifest.server_managed_mods.len()
+    ));
+    let mut failed = 0usize;
+    if let Some(ref u) = manifest.updater_exe {
+        let (ok, info) = head_check(&u.url, user_agent);
+        log(&format!("  [{}] Client Updater v{}: {info}", if ok { "OK" } else { "FAIL" }, u.version));
+        if !ok {
+            failed += 1;
+        }
+    }
+    if let Some(ref su) = manifest.server_updater_exe {
+        let (ok, info) = head_check(&su.url, user_agent);
+        log(&format!("  [{}] Server Updater v{}: {info}", if ok { "OK" } else { "FAIL" }, su.version));
+        if !ok {
+            failed += 1;
+        }
+    }
+    for p in &manifest.patches {
+        if p.url.is_empty() {
+            continue;
+        }
+        let (ok, info) = head_check(&p.url, user_agent);
+        log(&format!("  [{}] Client Patch {} ({} -> {}): {info}", if ok { "OK" } else { "FAIL" }, p.file_name, p.from_tag, p.to_tag));
+        if !ok {
+            failed += 1;
+        }
+    }
+    if let Ok(diff_raw) = fetch_diff_summary_json(&manifest.tag, user_agent, 25) {
+        if let Ok(diff) = serde_json::from_str::<DiffSummary>(&diff_raw) {
+            for dp in &diff.patches {
+                if dp.url.is_empty() {
+                    continue;
+                }
+                if manifest.patches.iter().any(|mp| mp.url == dp.url) {
+                    continue;
+                }
+                let (ok, info) = head_check(&dp.url, user_agent);
+                log(&format!("  [{}] Split Patch {} ({} -> {}): {info}", if ok { "OK" } else { "FAIL" }, dp.file_name, dp.from_tag, dp.to_tag));
+                if !ok {
+                    failed += 1;
+                }
+            }
+        }
+    }
+    if failed > 0 {
+        bail!("Manifest 驗證失敗：{failed} 個資源無法存取。");
+    }
+    log("ALL OK");
     Ok(())
 }

@@ -4,6 +4,7 @@ pub mod net;
 pub mod patch_chain;
 pub mod path_safety;
 pub mod protection;
+pub mod publish;
 pub mod schema;
 pub mod self_update;
 pub mod sync_client;

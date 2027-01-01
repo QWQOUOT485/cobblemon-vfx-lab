@@ -5,6 +5,7 @@ members = [
     "crates/cobblemon-cli",
     "crates/cobblemon-updater-gui",
     "crates/cobblemon-server-gui",
+    "crates/cobblemon-publisher-gui",
 ]
 
 [workspace.package]

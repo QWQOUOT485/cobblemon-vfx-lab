@@ -345,3 +345,74 @@ fn test_release_download_base_url_for_custom_repo() {
     let u = crate::release_download_base_url_for_repo("alice/custom-repo", "v1.2.3");
     assert_eq!(u, "https://github.com/alice/custom-repo/releases/download/v1.2.3");
 }
+
+#[test]
+fn test_resolve_delete_rel_path_smart() {
+    use crate::publish::resolve_delete_rel_path;
+    use crate::schema::{FileIndex, FileIndexEntry};
+
+    let mut idx = FileIndex::new();
+    idx.insert(
+        "mods/AlphaMod-1.0.jar".to_string(),
+        FileIndexEntry { sha256: "aa".into(), size: 10 },
+    );
+    idx.insert(
+        "resourcepacks/FancyPack.zip".to_string(),
+        FileIndexEntry { sha256: "bb".into(), size: 20 },
+    );
+    idx.insert(
+        "config/mod/settings.toml".to_string(),
+        FileIndexEntry { sha256: "cc".into(), size: 30 },
+    );
+    let srv_mods = vec!["ServerOnly-1.0.jar".to_string()];
+
+    // Windows absolute path with known subfolder
+    assert_eq!(
+        resolve_delete_rel_path(
+            r"D:\寶可夢工作\game\.minecraft\versions\Lets go [6.1]\mods\alphamod-1.0.jar",
+            Some(&idx),
+            &srv_mods
+        )
+        .unwrap(),
+        "mods/AlphaMod-1.0.jar"
+    );
+    // Nested config path on another drive
+    assert_eq!(
+        resolve_delete_rel_path(r"C:\srv\config\a\b.toml", Some(&idx), &srv_mods).unwrap(),
+        "config/a/b.toml"
+    );
+    // Absolute path outside known subfolder falls back to baseline index / extension
+    assert_eq!(
+        resolve_delete_rel_path(r"D:\Downloads\fancypack.zip", Some(&idx), &srv_mods).unwrap(),
+        "resourcepacks/FancyPack.zip"
+    );
+    assert_eq!(
+        resolve_delete_rel_path(r"D:\Downloads\UnknownMod.jar", Some(&idx), &srv_mods).unwrap(),
+        "mods/UnknownMod.jar"
+    );
+    // Bare filename
+    assert_eq!(
+        resolve_delete_rel_path("alphamod-1.0.jar", Some(&idx), &srv_mods).unwrap(),
+        "mods/AlphaMod-1.0.jar"
+    );
+    assert_eq!(
+        resolve_delete_rel_path("serveronly-1.0.jar", Some(&idx), &srv_mods).unwrap(),
+        "mods/ServerOnly-1.0.jar"
+    );
+    assert_eq!(
+        resolve_delete_rel_path("oldpack.zip", Some(&idx), &srv_mods).unwrap(),
+        "resourcepacks/oldpack.zip"
+    );
+    // Reject traversal
+    assert!(resolve_delete_rel_path("../evil.jar", Some(&idx), &srv_mods).is_err());
+    assert!(resolve_delete_rel_path("mods/../../evil.jar", Some(&idx), &srv_mods).is_err());
+    assert!(resolve_delete_rel_path("   ", Some(&idx), &srv_mods).is_err());
+}
+
+#[test]
+fn test_suggest_next_tag() {
+    use crate::publish::suggest_next_tag;
+    assert_eq!(suggest_next_tag(Some("v6.1FIX.12")), "v6.1FIX.13");
+    assert_eq!(suggest_next_tag(Some("v6.1FIX")), "v6.1FIX.1");
+    assert_eq!(suggest_next_tag(None), "v6.1FIX.1");
+}
