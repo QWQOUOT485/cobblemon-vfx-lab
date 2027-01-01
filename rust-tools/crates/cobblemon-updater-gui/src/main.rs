@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[path = "../../orbit.rs"]
+mod orbit;
 mod theme;
 
 use anyhow::{bail, Result};
@@ -61,6 +63,7 @@ enum WorkerMsg {
 }
 
 struct UpdaterApp {
+    orbit: orbit::Orbit,
     cover: Option<egui::TextureHandle>,
     settings_path: PathBuf,
     settings: ClientUserSettings,
@@ -100,11 +103,12 @@ struct UpdaterApp {
 impl UpdaterApp {
     fn new(cc: &eframe::CreationContext<'_>, updated_from: Option<String>, preview_out: Option<PathBuf>) -> Self {
         theme::install_cjk_fonts(&cc.egui_ctx);
-        theme::apply_mewtwo_theme(&cc.egui_ctx);
+        theme::apply_theme(&cc.egui_ctx);
         let cover = theme::load_cover_texture(&cc.egui_ctx, COVER_JPG);
         let (tx, rx) = mpsc::channel();
         let settings_path = default_client_settings_path();
         let is_preview = preview_out.is_some();
+        let orbit = orbit::Orbit::new(cc, false, is_preview);
 
         let settings = if is_preview {
             ClientUserSettings::default()
@@ -126,6 +130,7 @@ impl UpdaterApp {
         }
 
         let mut app = Self {
+            orbit,
             cover,
             settings_path,
             settings,
@@ -142,8 +147,8 @@ impl UpdaterApp {
             remote_ver_text: "最新補丁：檢查中...".to_string(),
             remote_dot: theme::ACCENT_CYAN,
             pill_text: "檢查中".to_string(),
-            pill_bg: Color32::from_rgb(30, 41, 59),
-            pill_border: Color32::from_rgb(71, 85, 105),
+            pill_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 14),
+            pill_border: Color32::from_rgba_unmultiplied(255, 255, 255, 36),
             pill_fg: theme::TEXT_SECONDARY,
             primary_btn_text: "開始下載更新".to_string(),
             is_up_to_date: false,
@@ -168,7 +173,7 @@ impl UpdaterApp {
             app.refresh_version_labels();
             if let Some(from) = updated_from {
                 app.push_log(
-                    format!("更新器已成功自更新：v{from} -> v{APP_VERSION}！（Rust 原生核心）"),
+                    format!("更新器已成功自更新：v{from} -> v{APP_VERSION}！"),
                     theme::ACCENT_GREEN,
                     true,
                 );
@@ -186,15 +191,14 @@ impl UpdaterApp {
         self.remote_ver_text = "最新補丁：v6.1FIX.6".to_string();
         self.remote_dot = theme::ACCENT_CYAN;
         self.pill_text = "有可用更新".to_string();
-        self.pill_bg = Color32::from_rgb(54, 42, 20);
-        self.pill_border = Color32::from_rgb(146, 102, 28);
+        self.pill_bg = Color32::from_rgba_unmultiplied(245, 158, 11, 34);
+        self.pill_border = Color32::from_rgba_unmultiplied(251, 191, 36, 120);
         self.pill_fg = Color32::from_rgb(253, 224, 71);
         self.version_dir = Some(PathBuf::from(
             r"D:\寶可夢工作\game\.minecraft\versions\Lets go cobblemon master [6.1FIX]",
         ));
-        self.status_text = "有新補丁 v6.1FIX.6（約 457 KB），點擊「開始下載更新」。".to_string();
-        self.speed_text = "65%  ·  18.4 MB/s".to_string();
-        self.progress_permille = 650;
+        self.status_text = "已確認更新內容，按「開始下載更新」即可套用補丁。".to_string();
+        self.speed_text = "457 KB".to_string();
         self.primary_btn_text = "開始下載更新".to_string();
         self.push_log(
             "最新補丁：方可夢 6.1FIX.6+科技（雙包自動分流） (v6.1FIX.6)".to_string(),
@@ -203,7 +207,7 @@ impl UpdaterApp {
         );
         self.push_log("【v6.1FIX.6 更新內容】".to_string(), theme::ACCENT_CYAN, true);
         self.push_log(
-            format!("  • 更新器升級至 v{APP_VERSION}：支援拖曳資料夾、離線啟動、開啟資料夾與重新檢查"),
+            format!("  • 更新器 v{APP_VERSION} 新增開球動畫，可按右上角的球重播"),
             theme::TEXT_PRIMARY,
             false,
         );
@@ -340,9 +344,9 @@ impl UpdaterApp {
                 self.is_up_to_date = false;
                 self.primary_btn_text = "請先選資料夾".to_string();
                 self.pill_text = "未選目錄".to_string();
-                self.pill_bg = Color32::from_rgb(30, 41, 59);
-                self.pill_border = Color32::from_rgb(71, 85, 105);
-                self.pill_fg = Color32::from_rgb(203, 213, 225);
+                self.pill_bg = Color32::from_rgba_unmultiplied(255, 255, 255, 14);
+                self.pill_border = Color32::from_rgba_unmultiplied(255, 255, 255, 36);
+                self.pill_fg = theme::TEXT_SECONDARY;
                 self.status_text = "請先點擊「選擇資料夾」或直接拖曳整合包資料夾到此視窗。".to_string();
                 return;
             }
@@ -352,8 +356,8 @@ impl UpdaterApp {
                 self.primary_btn_text = "啟動遊戲".to_string();
                 self.local_dot = theme::ACCENT_GREEN;
                 self.pill_text = "已是最新".to_string();
-                self.pill_bg = Color32::from_rgb(16, 48, 38);
-                self.pill_border = Color32::from_rgb(22, 101, 74);
+                self.pill_bg = Color32::from_rgba_unmultiplied(16, 185, 129, 34);
+                self.pill_border = Color32::from_rgba_unmultiplied(52, 211, 153, 115);
                 self.pill_fg = Color32::from_rgb(110, 231, 183);
                 self.status_text = "已是最新補丁版本！點擊「啟動遊戲」即可遊玩。".to_string();
                 self.speed_text = "100%".to_string();
@@ -372,8 +376,8 @@ impl UpdaterApp {
                         self.primary_btn_text = "啟動遊戲".to_string();
                         self.local_dot = theme::ACCENT_GREEN;
                         self.pill_text = "已是最新".to_string();
-                        self.pill_bg = Color32::from_rgb(16, 48, 38);
-                        self.pill_border = Color32::from_rgb(22, 101, 74);
+                        self.pill_bg = Color32::from_rgba_unmultiplied(16, 185, 129, 34);
+                        self.pill_border = Color32::from_rgba_unmultiplied(52, 211, 153, 115);
                         self.pill_fg = Color32::from_rgb(110, 231, 183);
                         self.status_text = format!(
                             "已是最新客戶端版本（{} 僅含伺服端調整，免下載）",
@@ -398,8 +402,8 @@ impl UpdaterApp {
                     let bytes: u64 = chain.iter().map(|p| p.size).sum();
                     let chain_owned: Vec<_> = chain.iter().map(|p| (*p).clone()).collect();
                     self.pill_text = "有可用更新".to_string();
-                    self.pill_bg = Color32::from_rgb(54, 42, 20);
-                    self.pill_border = Color32::from_rgb(146, 102, 28);
+                    self.pill_bg = Color32::from_rgba_unmultiplied(245, 158, 11, 34);
+                    self.pill_border = Color32::from_rgba_unmultiplied(251, 191, 36, 120);
                     self.pill_fg = Color32::from_rgb(253, 224, 71);
                     self.status_text = format!(
                         "有新補丁 {}（約 {}），點擊「開始下載更新」。",
@@ -435,8 +439,8 @@ impl UpdaterApp {
                     }
                 } else {
                     self.pill_text = "無補丁鏈".to_string();
-                    self.pill_bg = Color32::from_rgb(62, 24, 30);
-                    self.pill_border = Color32::from_rgb(153, 27, 27);
+                    self.pill_bg = Color32::from_rgba_unmultiplied(239, 68, 68, 34);
+                    self.pill_border = Color32::from_rgba_unmultiplied(248, 113, 113, 130);
                     self.pill_fg = Color32::from_rgb(252, 165, 165);
                     self.status_text = format!("找不到從 {from_tag} 到 {} 的補丁鏈。", m.tag);
                 }
@@ -781,8 +785,8 @@ impl UpdaterApp {
                     self.is_busy = false;
                     self.can_offline_launch = self.version_dir.is_some();
                     self.pill_text = "離線模式".to_string();
-                    self.pill_bg = Color32::from_rgb(56, 38, 16);
-                    self.pill_border = Color32::from_rgb(168, 128, 32);
+                    self.pill_bg = Color32::from_rgba_unmultiplied(245, 158, 11, 28);
+                    self.pill_border = Color32::from_rgba_unmultiplied(251, 191, 36, 105);
                     self.pill_fg = theme::ACCENT_AMBER;
                     self.status_text = format!("檢查版本失敗：{err}");
                     self.push_log(format!("檢查版本失敗：{err}"), theme::ACCENT_RED, false);
@@ -910,6 +914,7 @@ impl UpdaterApp {
 impl eframe::App for UpdaterApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.process_messages(ctx);
+        self.orbit.handle_keys(ctx);
 
         // Close modals with Escape
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -944,105 +949,136 @@ impl eframe::App for UpdaterApp {
         }
         let is_hovering_file = ctx.input(|i| !i.raw.hovered_files.is_empty());
 
-        // Hero Banner
+        // Hero Banner (exact native cover height 176px, zero distortion)
         egui::TopBottomPanel::top("hero")
-            .frame(Frame::NONE)
-            .exact_height(148.0)
+            .frame(Frame::NONE.fill(theme::BG_MAIN))
+            .show_separator_line(false)
+            .exact_height((ctx.viewport_rect().height() - 500.0).clamp(150.0, 176.0))
             .show(ctx, |ui| {
                 let rect = ui.max_rect();
-                if let Some(ref tex) = self.cover {
-                    ui.painter().image(
-                        tex.id(),
-                        rect,
-                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
+                ui.painter().rect_filled(rect, 0.0, theme::BG_MAIN);
+                let (art_left, art_w) = if let Some(ref tex) = self.cover {
+                    let tex_size = tex.size_vec2();
+                    let tex_aspect = if tex_size.y > 0.0 {
+                        tex_size.x / tex_size.y
+                    } else {
+                        760.0 / 176.0
+                    };
+                    let img_w = rect.height() * tex_aspect;
+                    let (draw_rect, uv_rect) = if img_w <= rect.width() {
+                        (
+                            egui::Rect::from_min_max(
+                                egui::pos2(rect.right() - img_w, rect.top()),
+                                rect.max,
+                            ),
+                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        )
+                    } else {
+                        let visible_u = (rect.width() / img_w).clamp(0.0, 1.0);
+                        (
+                            rect,
+                            egui::Rect::from_min_max(
+                                egui::pos2(1.0 - visible_u, 0.0),
+                                egui::pos2(1.0, 1.0),
+                            ),
+                        )
+                    };
+                    ui.painter().image(tex.id(), draw_rect, uv_rect, Color32::WHITE);
+                    (draw_rect.left(), img_w)
                 } else {
-                    ui.painter().rect_filled(rect, 0.0, Color32::from_rgb(38, 18, 68));
-                }
-                // Dark purple gradient scrim (left opaque -> right translucent to showcase Mewtwo)
-                let steps = 20;
-                for s in 0..steps {
-                    let t = s as f32 / steps as f32;
-                    let x0 = rect.left() + rect.width() * t;
-                    let x1 = rect.left() + rect.width() * ((s + 1) as f32 / steps as f32);
-                    let alpha = ((1.0 - t * 0.72) * 230.0) as u8;
-                    ui.painter().rect_filled(
-                        egui::Rect::from_min_max(egui::pos2(x0, rect.top()), egui::pos2(x1, rect.bottom())),
-                        0.0,
-                        Color32::from_rgba_unmultiplied(15, 14, 34, alpha),
-                    );
-                }
-                ui.painter().line_segment(
-                    [egui::pos2(rect.left(), rect.bottom()), egui::pos2(rect.right(), rect.bottom())],
-                    Stroke::new(1.5_f32, Color32::from_rgb(139, 92, 246)),
-                );
+                    (rect.left(), rect.width())
+                };
 
-                ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(22.0, 16.0))), |ui| {
+                // Smooth mesh gradient over left side of hero + edge vignettes + hairline.
+                theme::paint_hero_gradient(ui.painter(), rect, art_left, art_w);
+
+                let content_rect = egui::Rect::from_min_max(
+                    egui::pos2(rect.left() + 26.0, rect.top() + (rect.height() - 132.0) * 0.5),
+                    egui::pos2((rect.right() - 56.0).max(rect.left() + 180.0), rect.bottom() - 6.0),
+                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     ui.horizontal(|ui| {
                         Frame::NONE
-                            .fill(Color32::from_rgba_unmultiplied(109, 40, 217, 195))
+                            .fill(Color32::from_rgba_unmultiplied(124, 58, 237, 56))
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                Color32::from_rgba_unmultiplied(196, 181, 253, 95),
+                            ))
                             .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::symmetric(10, 3))
+                            .inner_margin(Margin::symmetric(10, 4))
                             .show(ui, |ui| {
                                 ui.label(
-                                    RichText::new("COBBLEMON · RUST AUTO UPDATER")
+                                    RichText::new("COBBLEMON · CLIENT")
                                         .size(10.5)
                                         .strong()
-                                        .color(Color32::from_rgb(233, 213, 255)),
+                                        .color(theme::ACCENT_PURPLE_SOFT),
                                 );
                             });
                     });
-                    ui.add_space(6.0);
+                    ui.add_space(10.0);
                     ui.label(
                         RichText::new("方可夢啟動更新器")
-                            .size(26.0)
+                            .size(30.0)
                             .strong()
                             .color(theme::TEXT_PRIMARY),
                     );
-                    ui.add_space(2.0);
+                    ui.add_space(5.0);
                     ui.label(
-                        RichText::new("一鍵純補丁增量更新 · 完整保留鍵位、光影、地圖與自加模組")
-                            .size(12.5)
-                            .color(Color32::from_rgb(216, 212, 242)),
+                        RichText::new("只下載變更的檔案，保留你的鍵位、光影、地圖與自加模組")
+                            .size(13.5)
+                            .color(Color32::from_rgb(209, 213, 228)),
                     );
-                    ui.add_space(10.0);
+                    ui.add_space(16.0);
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         Frame::NONE
-                            .fill(Color32::from_rgba_unmultiplied(15, 23, 42, 210))
-                            .stroke(Stroke::new(1.0_f32, theme::ACCENT_CYAN))
+                            .fill(Color32::from_rgba_unmultiplied(12, 13, 18, 178))
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                Color32::from_rgba_unmultiplied(167, 139, 250, 128),
+                            ))
                             .corner_radius(CornerRadius::same(12))
-                            .inner_margin(Margin::symmetric(10, 3))
+                            .inner_margin(Margin::symmetric(11, 5))
                             .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(format!("最新 {}", self.hero_badge))
-                                        .size(11.5)
-                                        .strong()
-                                        .color(theme::ACCENT_CYAN),
-                                );
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    theme::paint_status_dot(ui, theme::ACCENT_PURPLE);
+                                    ui.label(
+                                        RichText::new(format!("最新 {}", self.hero_badge))
+                                            .size(12.0)
+                                            .strong()
+                                            .color(theme::ACCENT_PURPLE_SOFT),
+                                    );
+                                });
                             });
                         let has_upd = self
                             .latest_self_update
                             .as_ref()
                             .map(|u| u.has_update)
                             .unwrap_or(false);
-                        let (btn_bg, btn_border, btn_txt) = if has_upd {
+                        let (btn_bg, btn_border, btn_txt, btn_fg) = if has_upd {
                             (
-                                Color32::from_rgb(16, 86, 62),
+                                Color32::from_rgba_unmultiplied(16, 185, 129, 68),
                                 theme::ACCENT_GREEN,
-                                format!("更新器有新版 · 點此更新"),
+                                "更新器有新版 · 點此更新".to_string(),
+                                Color32::from_rgb(209, 250, 229),
                             )
                         } else {
                             (
-                                Color32::from_rgba_unmultiplied(24, 28, 48, 220),
-                                Color32::from_rgb(94, 108, 152),
+                                Color32::from_rgba_unmultiplied(255, 255, 255, 16),
+                                Color32::from_rgba_unmultiplied(255, 255, 255, 42),
                                 format!("更新器 v{APP_VERSION} · 檢查"),
+                                theme::TEXT_PRIMARY,
                             )
                         };
-                        let btn = egui::Button::new(RichText::new(btn_txt).size(11.5).color(theme::TEXT_PRIMARY))
-                            .fill(btn_bg)
-                            .stroke(Stroke::new(1.0_f32, btn_border))
-                            .corner_radius(CornerRadius::same(12));
+                        let btn = egui::Button::new(
+                            RichText::new(btn_txt).size(12.0).color(btn_fg),
+                        )
+                        .fill(btn_bg)
+                        .stroke(Stroke::new(1.0_f32, btn_border))
+                        .corner_radius(CornerRadius::same(12))
+                        .min_size(Vec2::new(0.0, 26.0));
                         if ui.add_enabled(!self.is_busy, btn).clicked() {
                             if has_upd {
                                 self.show_self_update_before_action = false;
@@ -1053,214 +1089,405 @@ impl eframe::App for UpdaterApp {
                         }
                     });
                 });
+
+                // Orbit replay icon button rendered last so it stays crisp and clickable on top right.
+                self.orbit.replay_button(ui, rect, !self.is_busy);
             });
 
-        // Footer
+        // Footer (auto-height & wrapping so protection notice never clips at min width)
         egui::TopBottomPanel::bottom("footer")
-            .frame(Frame::NONE.fill(theme::BG_MAIN).inner_margin(Margin::symmetric(20, 8)))
+            .frame(Frame::NONE.fill(theme::BG_MAIN).inner_margin(Margin::symmetric(22, 8)))
+            .show_separator_line(false)
             .show(ctx, |ui| {
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new("保護項目：鍵位 · 光影畫質 · 小地圖路徑點 · 伺服器列表 · 單人存檔 · 自加模組 · 自勾選資源包")
-                            .size(11.0)
-                            .color(theme::TEXT_MUTED),
-                    );
-                });
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "保護項目：鍵位 · 光影畫質 · 小地圖路徑點 · 伺服器列表 · 單人存檔 · 自加模組 · 自勾選資源包",
+                        )
+                        .size(11.5)
+                        .color(theme::TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
             });
 
-        // Main Content
-        egui::CentralPanel::default()
-            .frame(Frame::NONE.fill(theme::BG_MAIN).inner_margin(Margin::symmetric(20, 14)))
+        // Action Bar (pinned above footer so primary actions never clip at any window height)
+        egui::TopBottomPanel::bottom("actions")
+            .frame(
+                Frame::NONE
+                    .fill(theme::BG_MAIN)
+                    .inner_margin(Margin::symmetric(22, 12)),
+            )
+            .show_separator_line(false)
             .show(ctx, |ui| {
-                // Version & directory card
-                Frame::NONE
-                    .fill(theme::BG_CARD)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER_CARD))
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(Margin::same(14))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.colored_label(self.local_dot, "●");
-                            ui.label(RichText::new(&self.local_ver_text).size(13.0).strong().color(theme::TEXT_PRIMARY));
-                            ui.add_space(18.0);
-                            ui.colored_label(self.remote_dot, "●");
-                            ui.label(RichText::new(&self.remote_ver_text).size(13.0).strong().color(theme::TEXT_PRIMARY));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                Frame::NONE
-                                    .fill(self.pill_bg)
-                                    .stroke(Stroke::new(1.0_f32, self.pill_border))
-                                    .corner_radius(CornerRadius::same(11))
-                                    .inner_margin(Margin::symmetric(12, 3))
-                                    .show(ui, |ui| {
-                                        ui.label(RichText::new(&self.pill_text).size(11.5).strong().color(self.pill_fg));
-                                    });
-                            });
-                        });
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            Frame::NONE
-                                .fill(theme::BG_INSET)
-                                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(36, 44, 68)))
-                                .corner_radius(CornerRadius::same(6))
-                                .inner_margin(Margin::symmetric(10, 6))
-                                .show(ui, |ui| {
-                                    let box_w = (ui.available_width() - 288.0).max(160.0);
-                                    ui.set_width(box_w);
-                                    let dir_str = self
-                                        .version_dir
-                                        .as_ref()
-                                        .map(|d| d.to_string_lossy().to_string())
-                                        .unwrap_or_else(|| "尚未選擇整合包資料夾（可拖曳至此或點右側選擇）".to_string());
-                                    ui.add(egui::Label::new(RichText::new(dir_str).size(12.0).color(theme::TEXT_SECONDARY)).truncate());
-                                });
-                            let pick_btn = egui::Button::new(RichText::new("選擇資料夾").size(12.0).strong())
-                                .min_size(Vec2::new(92.0, 30.0));
-                            if ui.add_enabled(!self.is_busy, pick_btn).clicked() {
-                                if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                                    self.select_version_dir(&folder);
-                                }
-                            }
-                            let open_btn = egui::Button::new(RichText::new("開啟資料夾").size(12.0))
-                                .min_size(Vec2::new(86.0, 30.0));
-                            if ui.add_enabled(self.version_dir.is_some(), open_btn).clicked() {
-                                if let Some(ref d) = self.version_dir {
-                                    Self::open_folder_in_explorer(d);
-                                }
-                            }
-                            let refresh_btn = egui::Button::new(RichText::new("重新檢查").size(12.0))
-                                .min_size(Vec2::new(78.0, 30.0));
-                            if ui.add_enabled(!self.is_busy, refresh_btn).clicked() {
-                                self.spawn_check_version(ctx.clone(), true);
-                            }
-                        });
-                    });
-
-                ui.add_space(12.0);
-
-                // Progress section
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&self.status_text).size(12.5).color(theme::TEXT_PRIMARY));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new(&self.speed_text).size(12.0).strong().color(theme::ACCENT_CYAN));
-                    });
-                });
-                ui.add_space(5.0);
-                let frac = self.progress_permille as f32 / 1000.0;
-                let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 9.0), egui::Sense::hover());
-                ui.painter().rect_filled(bar_rect, CornerRadius::same(5), theme::BG_INSET);
-                if frac > 0.0 {
-                    let fill_rect = egui::Rect::from_min_size(
-                        bar_rect.min,
-                        Vec2::new(bar_rect.width() * frac.clamp(0.0, 1.0), bar_rect.height()),
-                    );
-                    ui.painter().rect_filled(fill_rect, CornerRadius::same(5), theme::ACCENT_PURPLE);
-                }
-
-                ui.add_space(12.0);
-
-                // Log & changelog card
-                let log_height = (ui.available_height() - 62.0).max(160.0);
-                Frame::NONE
-                    .fill(theme::BG_CARD)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER_CARD))
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(Margin::same(12))
-                    .show(ui, |ui| {
-                        ui.set_min_height(log_height);
-                        ui.set_max_height(log_height);
-                        ui.label(
-                            RichText::new("更新內容與執行紀錄（開啟不會自動下載，點擊按鈕後才開始）")
-                                .size(12.0)
-                                .strong()
-                                .color(theme::TEXT_SECONDARY),
-                        );
-                        ui.add_space(6.0);
-                        Frame::NONE
-                            .fill(theme::BG_INSET)
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::same(8))
-                            .show(ui, |ui| {
-                                egui::ScrollArea::vertical()
-                                    .stick_to_bottom(true)
-                                    .max_height((log_height - 46.0).max(100.0))
-                                    .show(ui, |ui| {
-                                        ui.set_min_width(ui.available_width());
-                                        for entry in &self.logs {
-                                            ui.horizontal_wrapped(|ui| {
-                                                ui.label(
-                                                    RichText::new(format!("[{}]", entry.time))
-                                                        .size(11.5)
-                                                        .color(theme::TEXT_MUTED),
-                                                );
-                                                let mut rt = RichText::new(&entry.text).size(12.0).color(entry.color);
-                                                if entry.bold {
-                                                    rt = rt.strong();
-                                                }
-                                                ui.label(rt);
-                                            });
-                                        }
-                                    });
-                            });
-                    });
-
-                ui.add_space(12.0);
-
-                // Action buttons row
-                ui.horizontal(|ui| {
-                    let primary = egui::Button::new(
-                        RichText::new(&self.primary_btn_text)
-                            .size(13.5)
-                            .strong()
-                            .color(Color32::WHITE),
-                    )
-                    .fill(Color32::from_rgb(124, 58, 237))
-                    .stroke(Stroke::new(1.0_f32, theme::ACCENT_PURPLE))
-                    .min_size(Vec2::new(152.0, 38.0));
-                    if ui.add_enabled(!self.is_busy, primary).clicked() {
-                        if self.latest_self_update.as_ref().map(|u| u.has_update).unwrap_or(false) {
-                            self.show_self_update_before_action = true;
-                            self.show_self_update_modal = true;
-                        } else {
-                            self.run_primary_action(ctx.clone());
-                        }
-                    }
-
-                    let imp_btn = egui::Button::new(RichText::new("匯入舊版個人化").size(12.5))
-                        .min_size(Vec2::new(124.0, 38.0));
-                    if ui.add_enabled(!self.is_busy && self.version_dir.is_some(), imp_btn).clicked() {
-                        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                            if let (Some(old_ver), Some(new_ver)) = (resolve_version_dir(&folder), self.version_dir.clone()) {
-                                self.is_busy = true;
-                                let tx = self.tx.clone();
-                                let ctx_c = ctx.clone();
-                                thread::spawn(move || {
-                                    match personal::import_old_settings(&old_ver, &new_ver) {
-                                        Ok(cnt) => { let _ = tx.send(WorkerMsg::ImportDone(cnt)); }
-                                        Err(e) => { let _ = tx.send(WorkerMsg::UpdateFailed(e.to_string())); }
-                                    }
-                                    ctx_c.request_repaint();
-                                });
-                            } else {
-                                self.error_popup = Some("所選的舊版資料夾無效（找不到 mods/ 或 options.txt）。".to_string());
-                            }
-                        }
-                    }
-
-                    let re_btn = egui::Button::new(RichText::new("重新套用補丁").size(12.5))
-                        .min_size(Vec2::new(112.0, 38.0));
-                    if ui.add_enabled(!self.is_busy && self.version_dir.is_some(), re_btn).clicked() {
-                        self.show_reapply_confirm = true;
-                    }
-
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .checkbox(&mut self.settings.auto_launch, RichText::new("更新後自動啟動 PCL2").size(12.0).color(theme::TEXT_SECONDARY))
-                            .changed()
+                let top_rect = ui.max_rect();
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(top_rect.left() - 22.0, top_rect.top() - 11.5),
+                        egui::pos2(top_rect.right() + 22.0, top_rect.top() - 11.5),
+                    ],
+                    Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
+                );
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), 40.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if theme::primary_button(
+                            ui,
+                            !self.is_busy,
+                            &self.primary_btn_text,
+                            13.5,
+                            Vec2::new(152.0, 40.0),
+                        )
+                        .clicked()
                         {
-                            let _ = save_client_settings(&self.settings_path, &self.settings);
+                            if self
+                                .latest_self_update
+                                .as_ref()
+                                .map(|u| u.has_update)
+                                .unwrap_or(false)
+                            {
+                                self.show_self_update_before_action = true;
+                                self.show_self_update_modal = true;
+                            } else {
+                                self.run_primary_action(ctx.clone());
+                            }
                         }
+
+                        if theme::secondary_button(
+                            ui,
+                            !self.is_busy && self.version_dir.is_some(),
+                            "匯入舊版個人化",
+                            13.0,
+                            Vec2::new(130.0, 40.0),
+                        )
+                        .clicked()
+                        {
+                            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                                if let (Some(old_ver), Some(new_ver)) =
+                                    (resolve_version_dir(&folder), self.version_dir.clone())
+                                {
+                                    self.is_busy = true;
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    thread::spawn(move || {
+                                        match personal::import_old_settings(&old_ver, &new_ver) {
+                                            Ok(cnt) => {
+                                                let _ = tx.send(WorkerMsg::ImportDone(cnt));
+                                            }
+                                            Err(e) => {
+                                                let _ =
+                                                    tx.send(WorkerMsg::UpdateFailed(e.to_string()));
+                                            }
+                                        }
+                                        ctx_c.request_repaint();
+                                    });
+                                } else {
+                                    self.error_popup = Some(
+                                        "所選的舊版資料夾無效（找不到 mods/ 或 options.txt）。"
+                                            .to_string(),
+                                    );
+                                }
+                            }
+                        }
+
+                        if theme::secondary_button(
+                            ui,
+                            !self.is_busy && self.version_dir.is_some(),
+                            "重新套用補丁",
+                            13.0,
+                            Vec2::new(118.0, 40.0),
+                        )
+                        .clicked()
+                        {
+                            self.show_reapply_confirm = true;
+                        }
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .checkbox(
+                                    &mut self.settings.auto_launch,
+                                    RichText::new("更新後自動啟動 PCL2")
+                                        .size(12.5)
+                                        .color(theme::TEXT_SECONDARY),
+                                )
+                                .changed()
+                            {
+                                let _ = save_client_settings(&self.settings_path, &self.settings);
+                            }
+                        });
+                    },
+                );
+            });
+
+        // Main Content (scrolls gracefully if window is shrunk below comfortable height)
+        egui::CentralPanel::default()
+            .frame(Frame::NONE.fill(theme::BG_MAIN).inner_margin(Margin::symmetric(22, 16)))
+            .show(ctx, |ui| {
+                let viewport_w = ui.available_width();
+                egui::ScrollArea::vertical()
+                    .id_salt("client_central_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_width(viewport_w);
+                        ui.spacing_mut().item_spacing.y = 0.0;
+
+                        // Version & directory card
+                        theme::card_frame().show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.y = 0.0;
+
+                            ui.horizontal(|ui| {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    Frame::NONE
+                                        .fill(self.pill_bg)
+                                        .stroke(Stroke::new(1.0_f32, self.pill_border))
+                                        .corner_radius(CornerRadius::same(12))
+                                        .inner_margin(Margin::symmetric(12, 4))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(&self.pill_text)
+                                                    .size(12.0)
+                                                    .strong()
+                                                    .color(self.pill_fg),
+                                            );
+                                        });
+                                    let left_w = (ui.available_width() - 12.0).max(120.0);
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(left_w, 26.0),
+                                        Layout::left_to_right(Align::Center).with_main_wrap(true),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                                            theme::paint_status_dot(ui, self.local_dot);
+                                            ui.label(
+                                                RichText::new(&self.local_ver_text)
+                                                    .size(13.5)
+                                                    .strong()
+                                                    .color(theme::TEXT_PRIMARY),
+                                            );
+                                            ui.add_space(14.0);
+                                            theme::paint_status_dot(ui, self.remote_dot);
+                                            ui.label(
+                                                RichText::new(&self.remote_ver_text)
+                                                    .size(13.5)
+                                                    .strong()
+                                                    .color(theme::TEXT_PRIMARY),
+                                            );
+                                        },
+                                    );
+                                });
+                            });
+
+                            ui.add_space(12.0);
+
+                            let full_path = self
+                                .version_dir
+                                .as_ref()
+                                .map(|d| d.to_string_lossy().to_string());
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(ui.available_width(), 34.0),
+                                Layout::right_to_left(Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    if theme::secondary_button(
+                                        ui,
+                                        !self.is_busy,
+                                        "重新檢查",
+                                        12.5,
+                                        Vec2::new(84.0, 34.0),
+                                    )
+                                    .clicked()
+                                    {
+                                        self.spawn_check_version(ctx.clone(), true);
+                                    }
+                                    if theme::secondary_button(
+                                        ui,
+                                        self.version_dir.is_some(),
+                                        "開啟資料夾",
+                                        12.5,
+                                        Vec2::new(96.0, 34.0),
+                                    )
+                                    .clicked()
+                                    {
+                                        if let Some(ref d) = self.version_dir {
+                                            Self::open_folder_in_explorer(d);
+                                        }
+                                    }
+                                    if theme::secondary_button(
+                                        ui,
+                                        !self.is_busy,
+                                        "選擇資料夾",
+                                        12.5,
+                                        Vec2::new(96.0, 34.0),
+                                    )
+                                    .clicked()
+                                    {
+                                        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                                            self.select_version_dir(&folder);
+                                        }
+                                    }
+                                    let path_w = ui.available_width().max(120.0);
+                                    let dir_str = full_path.clone().unwrap_or_else(|| {
+                                        "尚未選擇整合包資料夾（可拖曳至此或點右側選擇）".to_string()
+                                    });
+                                    let dir_color = if full_path.is_some() {
+                                        theme::TEXT_SECONDARY
+                                    } else {
+                                        theme::TEXT_MUTED
+                                    };
+                                    let frame_resp = Frame::NONE
+                                        .fill(theme::BG_INSET)
+                                        .stroke(Stroke::new(1.0_f32, theme::BORDER_CONTROL))
+                                        .corner_radius(CornerRadius::same(8))
+                                        .inner_margin(Margin::symmetric(12, 0))
+                                        .show(ui, |ui| {
+                                            ui.allocate_ui_with_layout(
+                                                Vec2::new((path_w - 26.0).max(80.0), 34.0),
+                                                Layout::left_to_right(Align::Center),
+                                                |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&dir_str)
+                                                                .size(12.5)
+                                                                .color(dir_color),
+                                                        )
+                                                        .truncate()
+                                                        .selectable(false),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                    if let Some(fp) = full_path {
+                                        ui.interact(
+                                            frame_resp.response.rect,
+                                            ui.make_persistent_id("client_dir_path_hover"),
+                                            egui::Sense::hover(),
+                                        )
+                                        .on_hover_text(fp);
+                                    }
+                                },
+                            );
+                        });
+
+                        ui.add_space(16.0);
+
+                        // Progress section
+                        ui.horizontal(|ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                                if !self.speed_text.is_empty() {
+                                    ui.label(
+                                        RichText::new(&self.speed_text)
+                                            .size(13.0)
+                                            .strong()
+                                            .color(theme::ACCENT_PURPLE),
+                                    );
+                                    ui.add_space(12.0);
+                                }
+                                let status_w = ui.available_width().max(120.0);
+                                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                                    ui.set_width(status_w);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&self.status_text)
+                                                .size(13.0)
+                                                .color(theme::TEXT_PRIMARY),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                            });
+                        });
+                        ui.add_space(8.0);
+                        let frac = self.progress_permille as f32 / 1000.0;
+                        let (bar_rect, _) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 8.0),
+                            egui::Sense::hover(),
+                        );
+                        theme::paint_progress_bar(ui.painter(), bar_rect, frac, false, self.is_busy);
+
+                        ui.add_space(16.0);
+
+                        // Log & changelog card grows seamlessly with window height (no empty slab).
+                        let log_card_h = (ui.available_height() - 2.0).max(168.0);
+                        let log_header_h = 26.0;
+                        let log_card_pad = 14.0;
+                        let log_inner_pad = 10.0;
+                        let scroll_h = (log_card_h
+                            - log_card_pad * 2.0
+                            - log_header_h
+                            - 8.0
+                            - log_inner_pad * 2.0)
+                            .max(72.0);
+
+                        Frame::NONE
+                            .fill(theme::BG_CARD)
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER_CARD))
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(Margin::same(14))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.spacing_mut().item_spacing.y = 0.0;
+
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(ui.available_width(), log_header_h),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new("更新內容與執行紀錄")
+                                                .size(13.5)
+                                                .strong()
+                                                .color(theme::TEXT_PRIMARY),
+                                        );
+                                        ui.add_space(8.0);
+                                        ui.label(
+                                            RichText::new("開啟時不會自動下載")
+                                                .size(12.0)
+                                                .color(theme::TEXT_MUTED),
+                                        );
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            ui.label(
+                                                RichText::new(format!("{} 筆紀錄", self.logs.len()))
+                                                    .size(11.5)
+                                                    .color(theme::TEXT_MUTED),
+                                            );
+                                        });
+                                    },
+                                );
+
+                                ui.add_space(8.0);
+
+                                theme::inset_frame().show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("client_log_scroll")
+                                        .auto_shrink([false, false])
+                                        .stick_to_bottom(true)
+                                        .min_scrolled_height(scroll_h)
+                                        .max_height(scroll_h)
+                                        .show(ui, |ui| {
+                                            ui.set_min_width(ui.available_width());
+                                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                                            for entry in &self.logs {
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.label(
+                                                        RichText::new(format!("[{}]", entry.time))
+                                                            .size(12.0)
+                                                            .color(theme::TEXT_MUTED),
+                                                    );
+                                                    let mut rt = RichText::new(&entry.text)
+                                                        .size(13.0)
+                                                        .color(entry.color);
+                                                    if entry.bold {
+                                                        rt = rt.strong();
+                                                    }
+                                                    ui.label(rt);
+                                                });
+                                            }
+                                        });
+                                });
+                            });
                     });
-                });
             });
 
         // Self-update confirmation modal
@@ -1286,22 +1513,47 @@ impl eframe::App for UpdaterApp {
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
-                    ui.set_min_width(390.0);
-                    ui.label(format!("目前版本：v{APP_VERSION}"));
-                    ui.label(format!("目標版本：{latest_ver}（{sz_txt}）"));
+                    ui.set_min_width(400.0);
+                    ui.label(RichText::new(format!("目前版本：v{APP_VERSION}")).size(13.0));
+                    ui.label(RichText::new(format!("目標版本：{latest_ver}（{sz_txt}）")).size(13.0));
                     ui.add_space(6.0);
-                    ui.label(RichText::new("會先驗證 PE 標頭與 SHA-256，備份舊檔後安全替換並重新啟動（失敗自動回滾）。").size(12.0).color(theme::TEXT_SECONDARY));
-                    ui.add_space(12.0);
+                    ui.label(
+                        RichText::new(
+                            "會先驗證 PE 標頭與 SHA-256，備份舊檔後安全替換並重新啟動（失敗自動回滾）。",
+                        )
+                        .size(12.5)
+                        .color(theme::TEXT_SECONDARY),
+                    );
+                    ui.add_space(14.0);
                     ui.horizontal(|ui| {
-                        if ui.button(RichText::new("立即更新更新器").strong()).clicked() {
+                        if theme::primary_button(
+                            ui,
+                            true,
+                            "立即更新更新器",
+                            13.0,
+                            Vec2::new(124.0, 34.0),
+                        )
+                        .clicked()
+                        {
                             self.show_self_update_modal = false;
                             self.spawn_self_update(ctx.clone());
                         }
-                        if self.show_self_update_before_action && ui.button("略過並繼續").clicked() {
+                        if self.show_self_update_before_action
+                            && theme::secondary_button(
+                                ui,
+                                true,
+                                "略過並繼續",
+                                12.5,
+                                Vec2::new(96.0, 34.0),
+                            )
+                            .clicked()
+                        {
                             self.show_self_update_modal = false;
                             self.run_primary_action(ctx.clone());
                         }
-                        if ui.button("取消").clicked() {
+                        if theme::secondary_button(ui, true, "取消", 12.5, Vec2::new(72.0, 34.0))
+                            .clicked()
+                        {
                             self.show_self_update_modal = false;
                         }
                     });
@@ -1314,20 +1566,38 @@ impl eframe::App for UpdaterApp {
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
-                    ui.set_max_width(420.0);
-                    ui.label("確定要從基準版本重新下載並套用完整補丁鏈嗎？");
-                    ui.add_space(4.0);
+                    ui.set_max_width(430.0);
                     ui.label(
-                        RichText::new("僅建議在檔案損毀或手動誤刪官方模組時使用；個人鍵位、光影、地圖與自加模組仍會保留。")
-                            .size(12.0)
-                            .color(theme::TEXT_SECONDARY),
+                        RichText::new("確定要從基準版本重新下載並套用完整補丁鏈嗎？").size(13.5),
                     );
-                    ui.add_space(12.0);
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(
+                            "僅建議在檔案損毀或手動誤刪官方模組時使用；個人鍵位、光影、地圖與自加模組仍會保留。",
+                        )
+                        .size(12.5)
+                        .color(theme::TEXT_SECONDARY),
+                    );
+                    ui.add_space(14.0);
                     ui.horizontal(|ui| {
-                        if ui.button(RichText::new("取消").strong()).clicked() {
+                        if theme::secondary_button(ui, true, "取消", 12.5, Vec2::new(82.0, 34.0))
+                            .clicked()
+                        {
                             self.show_reapply_confirm = false;
                         }
-                        if ui.button(RichText::new("確定重新套用").color(theme::ACCENT_AMBER)).clicked() {
+                        let confirm = egui::Button::new(
+                            RichText::new("確定重新套用")
+                                .size(12.5)
+                                .strong()
+                                .color(theme::ACCENT_AMBER),
+                        )
+                        .fill(Color32::from_rgba_unmultiplied(245, 158, 11, 34))
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            Color32::from_rgba_unmultiplied(251, 191, 36, 130),
+                        ))
+                        .min_size(Vec2::new(118.0, 34.0));
+                        if ui.add(confirm).clicked() {
                             self.show_reapply_confirm = false;
                             self.spawn_update_pipeline(ctx.clone(), true);
                         }
@@ -1341,10 +1611,12 @@ impl eframe::App for UpdaterApp {
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
-                    ui.set_max_width(420.0);
-                    ui.label(RichText::new(&err).color(theme::ACCENT_RED));
-                    ui.add_space(10.0);
-                    if ui.button("確定").clicked() {
+                    ui.set_max_width(440.0);
+                    ui.label(RichText::new(&err).size(13.0).color(theme::ACCENT_RED));
+                    ui.add_space(12.0);
+                    if theme::secondary_button(ui, true, "確定", 12.5, Vec2::new(80.0, 32.0))
+                        .clicked()
+                    {
                         self.error_popup = None;
                     }
                 });
@@ -1356,10 +1628,12 @@ impl eframe::App for UpdaterApp {
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
-                    ui.set_max_width(420.0);
-                    ui.label(&body);
-                    ui.add_space(10.0);
-                    if ui.button("確定").clicked() {
+                    ui.set_max_width(440.0);
+                    ui.label(RichText::new(&body).size(13.0));
+                    ui.add_space(12.0);
+                    if theme::primary_button(ui, true, "確定", 12.5, Vec2::new(80.0, 32.0))
+                        .clicked()
+                    {
                         self.info_popup = None;
                     }
                 });
@@ -1374,12 +1648,12 @@ impl eframe::App for UpdaterApp {
             painter.rect_filled(
                 screen,
                 0.0,
-                Color32::from_rgba_unmultiplied(46, 16, 101, 200),
+                Color32::from_rgba_unmultiplied(30, 18, 56, 210),
             );
             painter.rect_stroke(
-                screen.shrink(14.0),
+                screen.shrink(16.0),
                 CornerRadius::same(14),
-                Stroke::new(2.5_f32, theme::ACCENT_PURPLE),
+                Stroke::new(2.0_f32, theme::ACCENT_PURPLE),
                 egui::StrokeKind::Inside,
             );
             painter.text(
@@ -1390,6 +1664,16 @@ impl eframe::App for UpdaterApp {
                 Color32::WHITE,
             );
         }
+
+        // Startup version checks set is_busy before the first paint.
+        // Keep them running and yield immediately to dialogs or drops.
+        let cancel_orbit = self.show_self_update_modal
+            || self.show_reapply_confirm
+            || self.error_popup.is_some()
+            || self.info_popup.is_some()
+            || !dropped.is_empty()
+            || is_hovering_file;
+        self.orbit.paint(ctx, cancel_orbit);
 
         self.handle_screenshot(ctx);
     }
@@ -1562,8 +1846,8 @@ fn main() -> eframe::Result<()> {
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("方可夢啟動更新器")
-        .with_inner_size([790.0, 610.0])
-        .with_min_inner_size([720.0, 540.0])
+        .with_inner_size([900.0, 730.0])
+        .with_min_inner_size([800.0, 650.0])
         .with_resizable(true);
     if let Some(icon) = theme::load_window_icon(ICON_ICO) {
         viewport = viewport.with_icon(icon);
