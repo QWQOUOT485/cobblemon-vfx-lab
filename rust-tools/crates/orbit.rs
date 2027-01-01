@@ -668,11 +668,9 @@ fn save_skip_pref(is_server: bool, skip_intro: bool) {
         "{\n  \"skip_intro\": false\n}\n"
     };
     let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    if std::fs::write(&tmp, body).is_ok() {
-        if std::fs::rename(&tmp, &path).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-            let _ = std::fs::write(&path, body);
-        }
+    if std::fs::write(&tmp, body).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::write(&path, body);
     }
 }
 

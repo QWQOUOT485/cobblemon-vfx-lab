@@ -23,7 +23,7 @@ use cobblemon_core::sync_server::{
     apply_sync_plan, apply_sync_plan_with_local_zips, build_mod_lock_rows, build_sync_plan,
     build_sync_plan_from_diffs, default_server_settings_path, is_server_running,
     load_server_settings, load_server_sync_state, resolve_server_dir, rollback_from_backup,
-    save_server_settings, ModLockKind, ModLockRow, SyncPlan,
+    save_server_settings, save_server_sync_state, ModLockKind, ModLockRow, SyncPlan,
 };
 use cobblemon_core::zip_util::build_patch_zip;
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Stroke, Vec2};
@@ -46,6 +46,7 @@ struct LogLine {
     bold: bool,
 }
 
+#[allow(clippy::large_enum_variant)]
 enum WorkerMsg {
     Log(String, Color32, bool),
     Status(String, String, Option<u32>),
@@ -116,6 +117,7 @@ struct ServerUpdaterApp {
     show_self_update_modal: bool,
     show_rollback_confirm: bool,
     show_relock_all_confirm: bool,
+    allow_real_exit: bool,
     error_popup: Option<String>,
     info_popup: Option<(String, String)>,
     // Async channel
@@ -191,6 +193,7 @@ impl ServerUpdaterApp {
             show_self_update_modal: false,
             show_rollback_confirm: false,
             show_relock_all_confirm: false,
+            allow_real_exit: false,
             error_popup: None,
             info_popup: None,
             tx,
@@ -342,6 +345,7 @@ impl ServerUpdaterApp {
         );
 
         thread::spawn(move || {
+            #[allow(clippy::type_complexity)]
             let res = (|| -> Result<(Manifest, SelfUpdateCheckResult, Option<SyncPlan>, Option<String>, bool)> {
                 let raw = fetch_manifest_json(USER_AGENT, 25)?;
                 let manifest: Manifest = serde_json::from_str(&raw)?;
@@ -505,8 +509,15 @@ impl ServerUpdaterApp {
                     "CobblemonServerUpdater-new.exe",
                     USER_AGENT,
                     |done, total, mbps| {
-                        let pct = if total > 0 { ((done * 850) / total) as u32 } else { 200 };
-                        let show = if total > 0 { ((done * 100) / total).min(100) } else { 0 };
+                        let pct = done
+                            .saturating_mul(850)
+                            .checked_div(total)
+                            .unwrap_or(200) as u32;
+                        let show = done
+                            .saturating_mul(100)
+                            .checked_div(total)
+                            .unwrap_or(0)
+                            .min(100);
                         let _ = tx_p.send(WorkerMsg::Status(
                             format!("下載新版伺服器更新器：{} / {}", format_bytes(done), format_bytes(total)),
                             format!("{show}%  ·  {mbps:.1} MB/s"),
@@ -631,17 +642,32 @@ impl ServerUpdaterApp {
                             self.pill_fg = theme::ACCENT_EMERALD_SOFT;
                             self.progress_permille = 1000;
                             self.speed_text = "100%".to_string();
-                            let local_tag = self
+                            let mut st = self
                                 .server_dir
                                 .as_ref()
-                                .map(|sd| load_server_sync_state(sd).tag)
+                                .map(|sd| load_server_sync_state(sd))
                                 .unwrap_or_default();
+                            let local_tag = st.tag.clone();
                             if !local_tag.eq_ignore_ascii_case(&manifest.tag) && pl.client_only_skipped_count > 0 {
+                                if let Some(ref sd) = self.server_dir {
+                                    st.tag = manifest.tag.clone();
+                                    st.version_name = manifest.version_name.clone();
+                                    let _ = save_server_sync_state(sd, &mut st);
+                                    self.refresh_labels();
+                                }
                                 self.status_text = format!(
                                     "伺服器已是最新狀態（{} 僅含客戶端變更，免停服同步）",
                                     manifest.tag
                                 );
                             } else {
+                                if !local_tag.eq_ignore_ascii_case(&manifest.tag) {
+                                    if let Some(ref sd) = self.server_dir {
+                                        st.tag = manifest.tag.clone();
+                                        st.version_name = manifest.version_name.clone();
+                                        let _ = save_server_sync_state(sd, &mut st);
+                                        self.refresh_labels();
+                                    }
+                                }
                                 self.status_text = format!(
                                     "伺服器已是最新狀態 ({})，已保護 {} 檔。",
                                     manifest.tag,
@@ -739,6 +765,7 @@ impl ServerUpdaterApp {
                     self.spawn_check(ctx.clone(), false);
                 }
                 WorkerMsg::SelfUpdateReadyToExit(via) => {
+                    self.allow_real_exit = true;
                     self.push_log(format!("背景替換程序已啟動 ({via})，即將重啟..."), theme::ACCENT_EMERALD_SOFT, true);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
@@ -757,7 +784,8 @@ impl ServerUpdaterApp {
             return;
         }
         self.frame_count += 1;
-        if self.frame_count == 3 && !self.screenshot_requested {
+        let elapsed = ctx.input(|i| i.time);
+        if self.frame_count >= 5 && elapsed >= 0.35 && !self.screenshot_requested {
             self.screenshot_requested = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
@@ -1122,6 +1150,14 @@ impl eframe::App for ServerUpdaterApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.process_messages(ctx);
         self.orbit.handle_keys(ctx);
+
+        if ctx.input(|i| i.viewport().close_requested()) && self.is_busy && !self.allow_real_exit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.info_popup = Some((
+                "正在執行中".to_string(),
+                "目前正在同步伺服器、還原備份或檢查更新，請等待完成後再關閉視窗。".to_string(),
+            ));
+        }
 
         // Close topmost modal on Escape
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -2139,7 +2175,7 @@ fn main() -> eframe::Result<()> {
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
             .set_title("方可夢伺服器更新器 — 啟動失敗")
-            .set_description(&format!("{msg}\n\n錯誤紀錄：{}\n", log_path.display()))
+            .set_description(format!("{msg}\n\n錯誤紀錄：{}\n", log_path.display()))
             .show();
         return Err(e);
     }

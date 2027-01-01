@@ -453,3 +453,39 @@ fn test_find_conflicting_releases_for_tag() {
     assert!(drafts3.is_empty());
     assert!(!has_pub3);
 }
+
+#[test]
+fn test_preview_overlay_mapping_extracts_config_subdir() {
+    let tmp = tempdir().unwrap();
+    let cfg_file = tmp.path().join("config").join("nested").join("demo.json");
+    std::fs::create_dir_all(cfg_file.parent().unwrap()).unwrap();
+    std::fs::write(&cfg_file, b"{}").unwrap();
+    let (rel, _, _) =
+        crate::publish::preview_overlay_mapping(&cfg_file.to_string_lossy(), tmp.path()).unwrap();
+    assert_eq!(rel, "config/nested/demo.json");
+}
+
+#[test]
+fn test_self_update_script_uses_local_mutex_inside_try() {
+    let opts = crate::self_update::SelfUpdateScriptOptions {
+        pid: 123,
+        target_exe: std::path::PathBuf::from(r"C:\app\test.exe"),
+        downloaded_exe: std::path::PathBuf::from(r"C:\tmp\new.exe"),
+        expected_sha256: "abc".into(),
+        relaunch_exe: std::path::PathBuf::from(r"C:\app\test.exe"),
+        relaunch_args: String::new(),
+        work_dir: std::path::PathBuf::from(r"C:\tmp"),
+        log_file_name: "t.log".into(),
+        mutex_prefix: "TestApp".into(),
+        max_wait_iterations: 4,
+        max_backup_retries: 4,
+        max_copy_retries: 4,
+        skip_alive_check: true,
+        skip_relaunch_on_failure: true,
+        keep_work_dir_on_exit: false,
+    };
+    let ps = crate::self_update::build_powershell_script(&opts);
+    assert!(ps.contains("Local\\TestApp-SelfUpdate-"));
+    assert!(!ps.contains("Global\\TestApp-SelfUpdate-"));
+    assert!(ps.contains("try { $mutex = New-Object System.Threading.Mutex"));
+}

@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[allow(dead_code)]
 mod orbit {
     pub fn prefers_reduced_motion() -> bool {
         false
     }
 }
+#[allow(dead_code)]
 mod theme;
 
 use chrono::Local;
@@ -68,6 +70,7 @@ struct LogLine {
     bold: bool,
 }
 
+#[allow(clippy::large_enum_variant)]
 enum WorkerMsg {
     Log(String, Color32, bool),
     BaselineLoaded(BaselineSnapshot),
@@ -357,11 +360,44 @@ impl PublisherApp {
                     }
                 }
                 Err(e) => {
-                    self.log(format!("無法加入 {}：{e}", path.display()), theme::ACCENT_RED, false);
-                    self.error_popup = Some(format!(
-                        "無法自動推斷此檔案的目標相對路徑：\n{}\n\n{e}\n\n提示：若為設定檔或特殊檔案，請先改為 .jar / .zip，或在加入後手動修改目標路徑。",
-                        path.display()
-                    ));
+                    let file_name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    let fallback_rel = format!("config/{file_name}");
+                    if !file_name.is_empty() && normalize_safe_rel_path(&fallback_rel).is_ok() {
+                        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                        let (scope_label, scope_color) = self.classify_badge(&fallback_rel, &path);
+                        if let Some(existing) = self
+                            .staged_adds
+                            .iter_mut()
+                            .find(|a| a.rel_path.eq_ignore_ascii_case(&fallback_rel))
+                        {
+                            existing.local_path = path;
+                            existing.size = size;
+                            existing.scope_label = scope_label;
+                            existing.scope_color = scope_color;
+                        } else {
+                            self.staged_adds.push(StagedAdd {
+                                local_path: path,
+                                rel_path: fallback_rel.clone(),
+                                size,
+                                scope_label,
+                                scope_color,
+                            });
+                        }
+                        self.log(
+                            format!("⚠ 無法自動推斷目標位置，已暫以 {fallback_rel} 加入，請手動確認並編輯目標相對路徑。"),
+                            theme::ACCENT_AMBER,
+                            false,
+                        );
+                    } else {
+                        self.log(format!("無法加入 {}：{e}", path.display()), theme::ACCENT_RED, false);
+                        self.error_popup = Some(format!(
+                            "無法加入此檔案：\n{}\n\n{e}",
+                            path.display()
+                        ));
+                    }
                 }
             }
         }
@@ -505,6 +541,30 @@ impl PublisherApp {
                         self.error_popup = Some(format!("刪除相對路徑不合法：\n{}\n\n{e}", d.rel_path));
                         return;
                     }
+                }
+                let add_set: std::collections::HashSet<String> = self
+                    .staged_adds
+                    .iter()
+                    .filter_map(|a| normalize_safe_rel_path(&a.rel_path).ok().map(|s| s.to_lowercase()))
+                    .collect();
+                let conflicts: Vec<String> = self
+                    .staged_deletes
+                    .iter()
+                    .filter_map(|d| {
+                        let norm = normalize_safe_rel_path(&d.rel_path).ok()?;
+                        if add_set.contains(&norm.to_lowercase()) {
+                            Some(norm)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                if !conflicts.is_empty() {
+                    self.error_popup = Some(format!(
+                        "以下檔案同時出現在「新增／更新」與「刪除」清單中，請移除其中一邊再發佈：\n{}",
+                        conflicts.join("\n")
+                    ));
+                    return;
                 }
             }
             PublishMode::FullDiff => {
@@ -802,7 +862,8 @@ impl PublisherApp {
             return;
         }
         self.frame_count += 1;
-        if self.frame_count == 3 && !self.screenshot_requested {
+        let elapsed = ctx.input(|i| i.time);
+        if self.frame_count >= 5 && elapsed >= 0.35 && !self.screenshot_requested {
             self.screenshot_requested = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
@@ -899,7 +960,7 @@ impl PublisherApp {
                             .as_ref()
                             .map(|m| m.server_managed_mods.len())
                             .filter(|&n| n > 0)
-                            .unwrap_or_else(|| bl.server_managed_mods.len());
+                            .unwrap_or(bl.server_managed_mods.len());
                         (
                             format!("基準 {} · 模組 {} / 伺服 {}", bl.prev_tag, mods, srv),
                             theme::ACCENT_GREEN,
@@ -1749,6 +1810,14 @@ impl eframe::App for PublisherApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_messages();
 
+        if ctx.input(|i| i.viewport().close_requested()) && self.is_busy {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.info_popup = Some((
+                "發佈進行中".to_string(),
+                "正在打包、驗證或上傳至 GitHub Release，請等待完成後再關閉視窗以免殘留草稿。".to_string(),
+            ));
+        }
+
         let (dropped, hovering, shift_down) = ctx.input(|i| {
             (
                 i.raw.dropped_files.clone(),
@@ -1918,7 +1987,7 @@ fn main() -> eframe::Result<()> {
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
             .set_title("方可夢版本發佈器 — 啟動失敗")
-            .set_description(&format!("{msg}\n\n錯誤紀錄：{}\n", log_path.display()))
+            .set_description(format!("{msg}\n\n錯誤紀錄：{}\n", log_path.display()))
             .show();
         return Err(e);
     }

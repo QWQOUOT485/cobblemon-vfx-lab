@@ -10,7 +10,7 @@ use cobblemon_core::publish::{
 use cobblemon_core::schema::Manifest;
 use cobblemon_core::sync_server::{
     apply_sync_plan, build_sync_plan, load_server_sync_state, resolve_server_dir,
-    rollback_from_backup,
+    rollback_from_backup, save_server_sync_state,
 };
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -30,6 +30,7 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)]
 enum Commands {
     /// 發佈純增量差異補丁（支援完整資料夾比對、Overlay 快推、純伺服端補丁與 DryRun）
     Publish {
@@ -551,12 +552,17 @@ fn main() -> Result<()> {
         } => {
             let resolved = resolve_server_dir(&server_dir)
                 .ok_or_else(|| anyhow::anyhow!("找不到有效伺服器根目錄（需包含 server.properties）：{}", server_dir.display()))?;
-            let state = load_server_sync_state(&resolved);
+            let mut state = load_server_sync_state(&resolved);
             let raw = fetch_manifest_json(USER_AGENT, 25)?;
             let manifest: Manifest = serde_json::from_str(&raw)?;
             let plan = build_sync_plan(&manifest, &resolved, &state.tag, protect_configs, USER_AGENT)?;
 
             if plan.needed_apply.is_empty() && plan.needed_delete.is_empty() {
+                if !state.tag.eq_ignore_ascii_case(&manifest.tag) {
+                    state.tag = manifest.tag.clone();
+                    state.version_name = manifest.version_name.clone();
+                    let _ = save_server_sync_state(&resolved, &mut state);
+                }
                 println!("伺服器已是最新狀態 ({})，無須同步任何檔案。", manifest.tag);
                 return Ok(());
             }

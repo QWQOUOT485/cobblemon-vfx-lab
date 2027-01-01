@@ -51,6 +51,9 @@ struct BgMonitorState {
     interval_mins: AtomicU32,
     busy: AtomicBool,
     stop: AtomicBool,
+    check_now: Arc<AtomicBool>,
+    startup_check_pending: AtomicBool,
+    settings_path: PathBuf,
     version_dir: Mutex<Option<PathBuf>>,
     last_notified_tag: Mutex<String>,
 }
@@ -190,7 +193,7 @@ struct UpdaterApp {
     bg_state: Arc<BgMonitorState>,
     start_in_tray: bool,
     is_hidden_in_tray: bool,
-    allow_real_exit: bool,
+    allow_real_exit: Arc<AtomicBool>,
     hid_tip_shown_this_session: bool,
     tx: Sender<WorkerMsg>,
     rx: Receiver<WorkerMsg>,
@@ -235,10 +238,18 @@ impl UpdaterApp {
             }
         }
 
+        let allow_real_exit = Arc::new(AtomicBool::new(false));
+        let check_now = Arc::new(AtomicBool::new(start_in_tray && !is_preview));
+
         let tray = if is_preview {
             None
         } else {
-            tray::start_tray(tray_tx, cc.egui_ctx.clone())
+            tray::start_tray(
+                tray_tx,
+                cc.egui_ctx.clone(),
+                allow_real_exit.clone(),
+                check_now.clone(),
+            )
         };
 
         let bg_state = Arc::new(BgMonitorState {
@@ -246,6 +257,9 @@ impl UpdaterApp {
             interval_mins: AtomicU32::new(settings.check_interval_mins.max(5)),
             busy: AtomicBool::new(false),
             stop: AtomicBool::new(false),
+            check_now,
+            startup_check_pending: AtomicBool::new(start_in_tray && !is_preview),
+            settings_path: settings_path.clone(),
             version_dir: Mutex::new(version_dir.clone()),
             last_notified_tag: Mutex::new(settings.last_notified_tag.clone()),
         });
@@ -287,7 +301,7 @@ impl UpdaterApp {
             bg_state,
             start_in_tray,
             is_hidden_in_tray: start_in_tray,
-            allow_real_exit: false,
+            allow_real_exit,
             hid_tip_shown_this_session: false,
             tx,
             rx,
@@ -307,7 +321,15 @@ impl UpdaterApp {
                     true,
                 );
             }
-            app.spawn_check_version(cc.egui_ctx.clone(), false);
+            if !start_in_tray {
+                app.spawn_check_version(cc.egui_ctx.clone(), false);
+            } else {
+                app.push_log(
+                    "已於系統匣靜默啟動，將在背景立即檢查更新。".to_string(),
+                    theme::TEXT_SECONDARY,
+                    false,
+                );
+            }
             app.spawn_background_monitor(cc.egui_ctx.clone());
         }
 
@@ -321,17 +343,24 @@ impl UpdaterApp {
         thread::spawn(move || {
             let mut last_check = Instant::now();
             loop {
-                thread::sleep(Duration::from_secs(2));
+                thread::sleep(Duration::from_secs(1));
                 if state.stop.load(Ordering::Relaxed) {
                     break;
                 }
-                if !state.enabled.load(Ordering::Relaxed) || state.busy.load(Ordering::Relaxed) {
+                if state.busy.load(Ordering::Relaxed) {
                     continue;
                 }
-                let mins = state.interval_mins.load(Ordering::Relaxed).max(5) as u64;
-                if last_check.elapsed() < Duration::from_secs(mins * 60) {
-                    continue;
+                let forced = state.check_now.swap(false, Ordering::AcqRel);
+                if !forced {
+                    if !state.enabled.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    let mins = state.interval_mins.load(Ordering::Relaxed).max(5) as u64;
+                    if last_check.elapsed() < Duration::from_secs(mins * 60) {
+                        continue;
+                    }
                 }
+                let was_startup = state.startup_check_pending.swap(false, Ordering::AcqRel);
                 last_check = Instant::now();
 
                 let raw = match fetch_manifest_json(USER_AGENT, 20) {
@@ -354,10 +383,13 @@ impl UpdaterApp {
                         .lock()
                         .map(|g| g.clone())
                         .unwrap_or_default();
-                    if prev_key != key {
+                    if prev_key != key || (forced && !was_startup) {
                         if let Ok(mut g) = state.last_notified_tag.lock() {
                             *g = key.clone();
                         }
+                        let mut disk = load_client_settings(&state.settings_path);
+                        disk.last_notified_tag = key.clone();
+                        let _ = save_client_settings(&state.settings_path, &disk);
                         if let Some(ref tr) = tray {
                             tr.notify(&title, &body);
                             tr.set_tooltip(&format!("方可夢啟動更新器 — 有新版本 {}", manifest.tag));
@@ -366,6 +398,12 @@ impl UpdaterApp {
                     }
                 } else if let Some(ref tr) = tray {
                     tr.set_tooltip(&format!("方可夢啟動更新器 — 已是最新 ({})", manifest.tag));
+                    if forced && !was_startup {
+                        tr.notify(
+                            "方可夢啟動更新器 — 已是最新版本",
+                            &format!("目前版本已是最新 ({})，無須更新。", manifest.tag),
+                        );
+                    }
                 }
 
                 let _ = tx.send(WorkerMsg::BackgroundChecked {
@@ -726,6 +764,7 @@ impl UpdaterApp {
             return;
         }
         self.is_busy = true;
+        self.bg_state.busy.store(true, Ordering::Relaxed);
         let tx = self.tx.clone();
         self.status_text = "正在檢查最新補丁與更新器版本（不會自動下載）...".to_string();
         if is_manual {
@@ -772,6 +811,7 @@ impl UpdaterApp {
             return;
         }
         self.is_busy = true;
+        self.bg_state.busy.store(true, Ordering::Relaxed);
         let tx = self.tx.clone();
         let auto_launch = self.settings.auto_launch;
 
@@ -896,6 +936,7 @@ impl UpdaterApp {
             return;
         }
         self.is_busy = true;
+        self.bg_state.busy.store(true, Ordering::Relaxed);
         let tx = self.tx.clone();
         thread::spawn(move || {
             let ts = Local::now().format("%Y%m%d%H%M%S").to_string();
@@ -919,8 +960,15 @@ impl UpdaterApp {
                     "CobblemonUpdater-new.exe",
                     USER_AGENT,
                     |done, total, mbps| {
-                        let pct = if total > 0 { ((done * 850) / total) as u32 } else { 200 };
-                        let show = if total > 0 { ((done * 100) / total).min(100) } else { 0 };
+                        let pct = done
+                            .saturating_mul(850)
+                            .checked_div(total)
+                            .unwrap_or(200) as u32;
+                        let show = done
+                            .saturating_mul(100)
+                            .checked_div(total)
+                            .unwrap_or(0)
+                            .min(100);
                         let _ = tx_p.send(WorkerMsg::Status(
                             format!("下載新版更新器：{} / {}", format_bytes(done), format_bytes(total)),
                             format!("{show}%  ·  {mbps:.1} MB/s"),
@@ -974,10 +1022,14 @@ impl UpdaterApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
                 TrayEvent::CheckNow => {
-                    self.spawn_check_version(ctx.clone(), true);
+                    if !self.is_hidden_in_tray
+                        && self.bg_state.check_now.swap(false, Ordering::AcqRel)
+                    {
+                        self.spawn_check_version(ctx.clone(), true);
+                    }
                 }
                 TrayEvent::Exit => {
-                    self.allow_real_exit = true;
+                    self.allow_real_exit.store(true, Ordering::Release);
                     self.bg_state.stop.store(true, Ordering::Relaxed);
                     if let Some(ref tr) = self.tray {
                         tr.shutdown();
@@ -1156,7 +1208,7 @@ impl UpdaterApp {
                     self.error_popup = Some(err);
                 }
                 WorkerMsg::SelfUpdateReadyToExit(via) => {
-                    self.allow_real_exit = true;
+                    self.allow_real_exit.store(true, Ordering::Release);
                     self.bg_state.stop.store(true, Ordering::Relaxed);
                     if let Some(ref tr) = self.tray {
                         tr.shutdown();
@@ -1226,12 +1278,28 @@ impl eframe::App for UpdaterApp {
         self.process_messages(ctx);
         self.orbit.handle_keys(ctx);
 
-        // Close-to-tray interception
+        // Close-to-tray & busy-state interception
         if ctx.input(|i| i.viewport().close_requested()) {
-            if !self.allow_real_exit
+            let allow_exit = self.allow_real_exit.load(Ordering::Acquire);
+            if !allow_exit && self.is_busy {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                if self.tray.is_some() && self.settings.close_to_tray {
+                    self.hide_to_tray(ctx, false);
+                    if let Some(ref tr) = self.tray {
+                        tr.notify(
+                            "更新進行中，已縮到系統匣繼續執行",
+                            "為避免補丁套用中斷，請等待背景更新完成後再關閉。",
+                        );
+                    }
+                } else {
+                    self.info_popup = Some((
+                        "正在執行中".to_string(),
+                        "目前正在下載或套用補丁，請等待完成後再關閉視窗。".to_string(),
+                    ));
+                }
+            } else if !allow_exit
                 && self.settings.bg_notify_enabled
                 && self.settings.close_to_tray
-                && !self.is_busy
                 && self.tray.is_some()
             {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -2476,7 +2544,7 @@ fn main() -> eframe::Result<()> {
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
             .set_title("方可夢啟動更新器 — 啟動失敗")
-            .set_description(&format!("{msg}\n\n錯誤紀錄：{}\n", log_path.display()))
+            .set_description(format!("{msg}\n\n錯誤紀錄：{}\n", log_path.display()))
             .show();
         return Err(e);
     }

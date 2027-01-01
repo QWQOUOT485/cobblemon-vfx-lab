@@ -186,9 +186,9 @@ pub fn primary_button(
     min_size: Vec2,
 ) -> egui::Response {
     let style = ui.style_mut();
-    let prev_inactive = style.visuals.widgets.inactive.clone();
-    let prev_hovered = style.visuals.widgets.hovered.clone();
-    let prev_active = style.visuals.widgets.active.clone();
+    let prev_inactive = style.visuals.widgets.inactive;
+    let prev_hovered = style.visuals.widgets.hovered;
+    let prev_active = style.visuals.widgets.active;
 
     if enabled {
         style.visuals.widgets.inactive.weak_bg_fill = BRAND_DEEP;
@@ -438,8 +438,10 @@ pub fn load_window_icon(ico_bytes: &[u8]) -> Option<egui::IconData> {
 }
 
 pub fn build_wgpu_configuration(force_software: bool) -> WgpuConfiguration {
-    let mut cfg = WgpuConfiguration::default();
-    cfg.present_mode = wgpu::PresentMode::AutoVsync;
+    let mut cfg = WgpuConfiguration {
+        present_mode: wgpu::PresentMode::AutoVsync,
+        ..Default::default()
+    };
 
     let backends = if cfg!(windows) {
         // Use DirectX 12 exclusively on Windows so we never touch broken OpenGL ICDs;
@@ -464,7 +466,7 @@ pub fn build_wgpu_configuration(force_software: bool) -> WgpuConfiguration {
         native_adapter_selector: Some(Arc::new(move |adapters, surface| {
             let compatible: Vec<&wgpu::Adapter> = adapters
                 .iter()
-                .filter(|a| surface.map_or(true, |s| a.is_surface_supported(s)))
+                .filter(|a| surface.is_none_or(|s| a.is_surface_supported(s)))
                 .collect();
 
             let rank = |dt: wgpu::DeviceType| -> u8 {

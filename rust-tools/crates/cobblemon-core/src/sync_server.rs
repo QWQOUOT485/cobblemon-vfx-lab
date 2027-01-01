@@ -384,28 +384,47 @@ pub fn build_sync_plan(
     user_agent: &str,
 ) -> Result<SyncPlan> {
     // Fast path when already on the latest tag: fetch only the latest diff-summary.json
-    // instead of falling back to base_tag and re-fetching the entire release history.
+    // unless any official server mod is missing on disk (in which case walk the full chain).
     if !installed_tag.is_empty() && installed_tag.eq_ignore_ascii_case(&manifest.tag) {
-        let raw = fetch_diff_summary_json(&manifest.tag, user_agent, 25)?;
-        let diff: DiffSummary = serde_json::from_str(&raw)
-            .with_context(|| format!("無法解析 diff-summary.json ({})", manifest.tag))?;
-        let notes = if !manifest.release_notes.trim().is_empty() {
-            vec![format!("【{}】\n{}", manifest.tag, manifest.release_notes)]
-        } else {
-            Vec::new()
-        };
-        return build_sync_plan_from_diffs(
-            installed_tag,
-            &manifest.tag,
-            &manifest.version_name,
-            &[diff],
-            notes,
-            server_dir,
-            protect_existing_configs,
-        );
+        let custom_keep = srv_prot::load_custom_keep_list(server_dir);
+        let any_missing_official = manifest.server_managed_mods.iter().any(|fn_name| {
+            let leaf = Path::new(fn_name.trim())
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if leaf.is_empty() {
+                return false;
+            }
+            let rel = format!("mods/{leaf}");
+            if srv_prot::is_custom_kept(&rel, &custom_keep) {
+                return false;
+            }
+            !resolve_safe_child_path(server_dir, &rel)
+                .map(|p| p.is_file())
+                .unwrap_or(false)
+        });
+        if !any_missing_official {
+            let raw = fetch_diff_summary_json(&manifest.tag, user_agent, 25)?;
+            let diff: DiffSummary = serde_json::from_str(&raw)
+                .with_context(|| format!("無法解析 diff-summary.json ({})", manifest.tag))?;
+            let notes = if !manifest.release_notes.trim().is_empty() {
+                vec![format!("【{}】\n{}", manifest.tag, manifest.release_notes)]
+            } else {
+                Vec::new()
+            };
+            return build_sync_plan_from_diffs(
+                installed_tag,
+                &manifest.tag,
+                &manifest.version_name,
+                &[diff],
+                notes,
+                server_dir,
+                protect_existing_configs,
+            );
+        }
     }
 
-    let from_tag = if !installed_tag.is_empty() {
+    let from_tag = if !installed_tag.is_empty() && !installed_tag.eq_ignore_ascii_case(&manifest.tag) {
         installed_tag
     } else {
         &manifest.base_tag
@@ -517,11 +536,11 @@ where
                 } else {
                     base_pct
                 };
-                let show_pct = if total > 0 {
-                    ((done * 100) / total).min(100)
-                } else {
-                    0
-                };
+                let show_pct = done
+                    .saturating_mul(100)
+                    .checked_div(total)
+                    .unwrap_or(0)
+                    .min(100);
                 on_status(
                     format!(
                         "下載補丁 ({idx}/{total_n})：{} / {}",
@@ -673,6 +692,9 @@ where
 }
 
 pub fn rollback_from_backup(server_dir: &Path, backup_dir: &Path) -> Result<(usize, usize)> {
+    if is_server_running(server_dir) {
+        bail!("偵測到 Minecraft 伺服器正在運行中！請先在 GSM 或主控台安全存檔並完全關服後再還原備份。");
+    }
     let manifest_path = backup_dir.join("rollback_manifest.json");
     if !manifest_path.is_file() {
         bail!("找不到備份清單 rollback_manifest.json：{}", backup_dir.display());

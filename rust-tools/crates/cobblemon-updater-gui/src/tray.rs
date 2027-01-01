@@ -13,6 +13,7 @@ mod platform {
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
     use std::ptr::{null, null_mut};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::Sender;
     use std::sync::{Arc, Mutex, OnceLock};
     use std::thread::{self, JoinHandle};
@@ -57,10 +58,13 @@ mod platform {
     struct TrayShared {
         event_tx: Sender<TrayEvent>,
         egui_ctx: egui::Context,
+        allow_exit_flag: Arc<AtomicBool>,
+        check_now_flag: Arc<AtomicBool>,
         pending_notify: Mutex<Option<(String, String)>>,
         pending_tip: Mutex<Option<String>>,
         taskbar_created_msg: u32,
         hicon_raw: Mutex<isize>,
+        owns_icon: AtomicBool,
     }
 
     static TRAY_SHARED: OnceLock<Mutex<Option<Arc<TrayShared>>>> = OnceLock::new();
@@ -80,14 +84,23 @@ mod platform {
             .collect()
     }
 
-    fn copy_utf16_fixed<const N: usize>(dst: &mut [u16; N], text: &str) {
+    pub(super) fn copy_utf16_fixed<const N: usize>(dst: &mut [u16; N], text: &str) {
         dst.fill(0);
         if N == 0 {
             return;
         }
         let max_units = N - 1;
-        for (i, u) in text.encode_utf16().take(max_units).enumerate() {
-            dst[i] = u;
+        let mut pos = 0usize;
+        let mut buf = [0u16; 2];
+        for ch in text.chars() {
+            let encoded = ch.encode_utf16(&mut buf);
+            if pos + encoded.len() > max_units {
+                break;
+            }
+            for &unit in encoded.iter() {
+                dst[pos] = unit;
+                pos += 1;
+            }
         }
     }
 
@@ -186,6 +199,31 @@ mod platform {
             _ => None,
         };
         if let Some(ev) = evt {
+            match ev {
+                TrayEvent::ShowWindow => {
+                    shared
+                        .egui_ctx
+                        .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    shared
+                        .egui_ctx
+                        .send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    shared
+                        .egui_ctx
+                        .send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                TrayEvent::CheckNow => {
+                    shared.check_now_flag.store(true, Ordering::Release);
+                }
+                TrayEvent::Exit => {
+                    shared.allow_exit_flag.store(true, Ordering::Release);
+                    shared
+                        .egui_ctx
+                        .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    shared
+                        .egui_ctx
+                        .send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
             let _ = shared.event_tx.send(ev);
             shared.egui_ctx.request_repaint();
         }
@@ -209,6 +247,15 @@ mod platform {
                     match event_code {
                         WM_LBUTTONUP | WM_LBUTTONDBLCLK | NIN_BALLOONUSERCLICK => {
                             let _ = shared.event_tx.send(TrayEvent::ShowWindow);
+                            shared
+                                .egui_ctx
+                                .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                            shared
+                                .egui_ctx
+                                .send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                            shared
+                                .egui_ctx
+                                .send_viewport_cmd(egui::ViewportCommand::Focus);
                             shared.egui_ctx.request_repaint();
                         }
                         WM_RBUTTONUP | WM_CONTEXTMENU => {
@@ -220,6 +267,15 @@ mod platform {
                 }
                 WM_TRAY_WAKE => {
                     let _ = shared.event_tx.send(TrayEvent::ShowWindow);
+                    shared
+                        .egui_ctx
+                        .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    shared
+                        .egui_ctx
+                        .send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    shared
+                        .egui_ctx
+                        .send_viewport_cmd(egui::ViewportCommand::Focus);
                     shared.egui_ctx.request_repaint();
                     return 0;
                 }
@@ -253,10 +309,10 @@ mod platform {
                     remove_tray_icon(hwnd);
                     let hicon =
                         *shared.hicon_raw.lock().unwrap_or_else(|e| e.into_inner()) as HICON;
-                    if !hicon.is_null() {
+                    if !hicon.is_null() && shared.owns_icon.swap(false, Ordering::AcqRel) {
                         DestroyIcon(hicon);
-                        *shared.hicon_raw.lock().unwrap_or_else(|e| e.into_inner()) = 0;
                     }
+                    *shared.hicon_raw.lock().unwrap_or_else(|e| e.into_inner()) = 0;
                     DestroyWindow(hwnd);
                     PostQuitMessage(0);
                     return 0;
@@ -329,10 +385,14 @@ mod platform {
         hwnd: isize,
         shared: Arc<TrayShared>,
         thread: Mutex<Option<JoinHandle<()>>>,
+        shut_down: AtomicBool,
     }
 
     impl TrayHandle {
         pub fn notify(&self, title: &str, body: &str) {
+            if self.inner.shut_down.load(Ordering::Acquire) {
+                return;
+            }
             if let Ok(mut slot) = self.inner.shared.pending_notify.lock() {
                 *slot = Some((title.to_string(), body.to_string()));
             }
@@ -342,6 +402,9 @@ mod platform {
         }
 
         pub fn set_tooltip(&self, tip: &str) {
+            if self.inner.shut_down.load(Ordering::Acquire) {
+                return;
+            }
             if let Ok(mut slot) = self.inner.shared.pending_tip.lock() {
                 *slot = Some(tip.to_string());
             }
@@ -351,6 +414,9 @@ mod platform {
         }
 
         pub fn shutdown(&self) {
+            if self.inner.shut_down.swap(true, Ordering::AcqRel) {
+                return;
+            }
             unsafe {
                 PostMessageW(self.inner.hwnd as HWND, WM_TRAY_EXIT, 0, 0);
             }
@@ -367,6 +433,9 @@ mod platform {
 
     impl Drop for TrayHandleInner {
         fn drop(&mut self) {
+            if self.shut_down.swap(true, Ordering::AcqRel) {
+                return;
+            }
             unsafe {
                 PostMessageW(self.hwnd as HWND, WM_TRAY_EXIT, 0, 0);
             }
@@ -381,7 +450,12 @@ mod platform {
         }
     }
 
-    pub fn start_tray(event_tx: Sender<TrayEvent>, egui_ctx: egui::Context) -> Option<TrayHandle> {
+    pub fn start_tray(
+        event_tx: Sender<TrayEvent>,
+        egui_ctx: egui::Context,
+        allow_exit_flag: Arc<AtomicBool>,
+        check_now_flag: Arc<AtomicBool>,
+    ) -> Option<TrayHandle> {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Option<(isize, Arc<TrayShared>)>>();
 
         let jh = thread::spawn(move || unsafe {
@@ -404,6 +478,7 @@ mod platform {
             let taskbar_msg_name = to_wide_null("TaskbarCreated");
             let taskbar_created_msg = RegisterWindowMessageW(taskbar_msg_name.as_ptr());
 
+            #[allow(clippy::manual_dangling_ptr)]
             let loaded_icon = LoadImageW(
                 hinstance,
                 1usize as *const u16,
@@ -412,7 +487,8 @@ mod platform {
                 0,
                 LR_DEFAULTSIZE,
             ) as HICON;
-            let hicon = if !loaded_icon.is_null() {
+            let owns_icon = !loaded_icon.is_null();
+            let hicon = if owns_icon {
                 loaded_icon
             } else {
                 LoadIconW(null_mut(), IDI_APPLICATION)
@@ -421,10 +497,13 @@ mod platform {
             let shared = Arc::new(TrayShared {
                 event_tx,
                 egui_ctx,
+                allow_exit_flag,
+                check_now_flag,
                 pending_notify: Mutex::new(None),
                 pending_tip: Mutex::new(None),
                 taskbar_created_msg,
                 hicon_raw: Mutex::new(hicon as isize),
+                owns_icon: AtomicBool::new(owns_icon),
             });
             if let Ok(mut slot) = shared_slot().lock() {
                 *slot = Some(shared.clone());
@@ -446,6 +525,12 @@ mod platform {
                 null(),
             );
             if hwnd.is_null() {
+                if owns_icon && shared.owns_icon.swap(false, Ordering::AcqRel) {
+                    DestroyIcon(hicon);
+                }
+                if let Ok(mut slot) = shared_slot().lock() {
+                    *slot = None;
+                }
                 let _ = ready_tx.send(None);
                 return;
             }
@@ -466,6 +551,7 @@ mod platform {
                     hwnd,
                     shared,
                     thread: Mutex::new(Some(jh)),
+                    shut_down: AtomicBool::new(false),
                 }),
             }),
             None => {
@@ -481,7 +567,9 @@ mod platform {
     use super::TrayEvent;
     use anyhow::Result;
     use std::path::Path;
+    use std::sync::atomic::AtomicBool;
     use std::sync::mpsc::Sender;
+    use std::sync::Arc;
 
     #[derive(Clone)]
     pub struct TrayHandle;
@@ -500,9 +588,33 @@ mod platform {
         Ok(())
     }
 
-    pub fn start_tray(_event_tx: Sender<TrayEvent>, _egui_ctx: egui::Context) -> Option<TrayHandle> {
+    pub fn start_tray(
+        _event_tx: Sender<TrayEvent>,
+        _egui_ctx: egui::Context,
+        _allow_exit_flag: Arc<AtomicBool>,
+        _check_now_flag: Arc<AtomicBool>,
+    ) -> Option<TrayHandle> {
         None
     }
 }
 
 pub use platform::{set_launch_on_startup, start_tray, try_wake_existing_instance, TrayHandle};
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::platform::copy_utf16_fixed;
+
+    #[test]
+    fn copy_utf16_fixed_does_not_split_surrogate_pair() {
+        // 'a' (1 unit) + '😀' (2 units) -> buffer of 3 units (max_units=2) must NOT emit half surrogate
+        let mut buf = [0u16; 3];
+        copy_utf16_fixed(&mut buf, "a😀b");
+        assert_eq!(buf, [b'a' as u16, 0, 0]);
+
+        // Buffer of 4 units (max_units=3) fits 'a' + full '😀' + null
+        let mut buf4 = [0u16; 4];
+        copy_utf16_fixed(&mut buf4, "a😀b");
+        assert_eq!(String::from_utf16(&buf4[..3]).unwrap(), "a😀");
+        assert_eq!(buf4[3], 0);
+    }
+}

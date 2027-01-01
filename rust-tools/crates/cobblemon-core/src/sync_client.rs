@@ -72,7 +72,8 @@ pub fn find_pcl_exe(version_dir: &Path) -> Option<PathBuf> {
 pub fn is_version_running(version_dir: &Path) -> bool {
     let norm = version_dir
         .to_string_lossy()
-        .trim_end_matches(&['\\', '/'][..])
+        .replace('\\', "/")
+        .trim_end_matches('/')
         .to_lowercase();
     if norm.is_empty() {
         return false;
@@ -87,10 +88,21 @@ pub fn is_version_running(version_dir: &Path) -> bool {
         let cmdline = proc_info
             .cmd()
             .iter()
-            .map(|s| s.to_string_lossy().to_lowercase())
+            .map(|s| s.to_string_lossy().replace('\\', "/").to_lowercase())
             .collect::<Vec<_>>()
             .join(" ");
-        if cmdline.contains(&norm) {
+        let exe = proc_info
+            .exe()
+            .map(|p| p.to_string_lossy().replace('\\', "/").to_lowercase())
+            .unwrap_or_default();
+        let cwd = proc_info
+            .cwd()
+            .map(|p| p.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase())
+            .unwrap_or_default();
+        if cmdline.contains(&norm)
+            || exe.contains(&norm)
+            || (!cwd.is_empty() && (cwd == norm || cwd.starts_with(&format!("{norm}/"))))
+        {
             return true;
         }
     }
@@ -202,11 +214,11 @@ where
             } else {
                 base_pct
             };
-            let show_pct = if total > 0 {
-                ((done * 100) / total).min(100)
-            } else {
-                0
-            };
+            let show_pct = done
+                .saturating_mul(100)
+                .checked_div(total)
+                .unwrap_or(0)
+                .min(100);
             on_status(
                 format!(
                     "下載補丁 ({idx}/{total_n})：{} / {}",

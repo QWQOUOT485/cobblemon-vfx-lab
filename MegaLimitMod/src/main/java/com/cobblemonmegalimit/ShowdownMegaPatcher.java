@@ -84,7 +84,7 @@ public final class ShowdownMegaPatcher {
 
     private static String buildSideBlock(int limit) {
         return MARK_START + "\n"
-                + "    const megaChosen = this.choice.actions.filter(a => a.mega && a.pokemon.canMegaEvo).length;\n"
+                + "    const megaChosen = this.choice.actions.filter(a => a.mega && a.pokemon && a.pokemon.canMegaEvo).length;\n"
                 + "    if (mega && ((this.megaEvoCount || 0) + megaChosen >= " + limit + ")) {\n"
                 + "      return this.emitChoiceError(`Can't move: You can only mega-evolve up to " + limit + " times per battle`);\n"
                 + "    }\n"

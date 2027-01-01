@@ -282,7 +282,7 @@ pub struct SelfUpdateScriptOptions {
 }
 
 fn esc_ps_single(v: &str) -> String {
-    v.replace('\r', "").replace('\n', "").replace('\'', "''")
+    v.replace(['\r', '\n'], "").replace('\'', "''")
 }
 
 fn short_hash(s: &str) -> String {
@@ -311,7 +311,7 @@ pub fn build_powershell_script(opts: &SelfUpdateScriptOptions) -> String {
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "cobblemon-self-update.log".to_string());
     let mutex_name = format!(
-        "Global\\{}-SelfUpdate-{}",
+        "Local\\{}-SelfUpdate-{}",
         opts.mutex_prefix,
         short_hash(&t_clean.to_lowercase())
     );
@@ -364,11 +364,11 @@ pub fn build_powershell_script(opts: &SelfUpdateScriptOptions) -> String {
     ));
     l("try { Set-Content -LiteralPath $startedFlag -Value $PID -ErrorAction SilentlyContinue } catch {}");
     l("function Write-UpdLog([string]$msg) { Add-Content -LiteralPath $logFile -Encoding UTF8 -Value (\"[\" + (Get-Date -Format \"s\") + \"] [PS] \" + $msg) -ErrorAction SilentlyContinue }");
-    l(&format!(
-        "$mutex = New-Object System.Threading.Mutex($false, \"{mutex_name}\")"
-    ));
+    l("$mutex = $null");
     l("$hasLock = $false");
-    l("try { $hasLock = $mutex.WaitOne(0, $false) } catch [System.Threading.AbandonedMutexException] { $hasLock = $true } catch { $hasLock = $true }");
+    l(&format!(
+        "try {{ $mutex = New-Object System.Threading.Mutex($false, \"{mutex_name}\"); $hasLock = $mutex.WaitOne(0, $false) }} catch [System.Threading.AbandonedMutexException] {{ $hasLock = $true }} catch {{ $hasLock = $true }}"
+    ));
     l("if (-not $hasLock) { Write-UpdLog 'Duplicate updater exiting'; exit 0 }");
     l("Write-UpdLog \"=== PowerShell self-updater started (PID=$PID) ===\"");
     l("function Invoke-Relaunch([string]$exe, [string]$wd, [string]$argsText) {");

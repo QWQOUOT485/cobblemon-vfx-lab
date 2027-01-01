@@ -235,6 +235,18 @@ fn resolve_overlay_mapping(
     }
 
     if rel_path.is_empty() {
+        let slashed = full_local.to_string_lossy().replace('\\', "/");
+        let lower = slashed.to_lowercase();
+        for folder in KNOWN_GAME_SUBFOLDERS {
+            let needle = format!("/{folder}/");
+            if let Some(pos) = lower.rfind(&needle) {
+                rel_path = normalize_safe_rel_path(&slashed[pos + 1..])?;
+                break;
+            }
+        }
+    }
+
+    if rel_path.is_empty() {
         let lower = file_name.to_lowercase();
         if lower.ends_with(".jar") {
             rel_path = format!("mods/{file_name}");
@@ -599,22 +611,40 @@ fn load_previous_baseline<F: FnMut(&str)>(
     bail!("找不到任何舊版索引（GitHub 無發佈且缺少 {}）。", local_bl.display());
 }
 
-fn build_server_sync_markdown(
-    from_tag: &str,
-    to_tag: &str,
-    ver_name: &str,
-    server_patch_name: &str,
-    server_patch_url: &str,
-    server_patch_sha256: &str,
+struct ServerSyncMarkdownInput<'a> {
+    from_tag: &'a str,
+    to_tag: &'a str,
+    ver_name: &'a str,
+    server_patch_name: &'a str,
+    server_patch_url: &'a str,
+    server_patch_sha256: &'a str,
     server_patch_size: u64,
-    client_patch_name: &str,
+    client_patch_name: &'a str,
     client_patch_size: u64,
-    release_notes: &str,
-    apply_items: &[SyncActionItem],
-    delete_items: &[SyncActionItem],
-    protected_skipped: &[SyncActionItem],
-    client_only_items: &[SyncActionItem],
-) -> String {
+    release_notes: &'a str,
+    apply_items: &'a [SyncActionItem],
+    delete_items: &'a [SyncActionItem],
+    protected_skipped: &'a [SyncActionItem],
+    client_only_items: &'a [SyncActionItem],
+}
+
+fn build_server_sync_markdown(input: &ServerSyncMarkdownInput<'_>) -> String {
+    let ServerSyncMarkdownInput {
+        from_tag,
+        to_tag,
+        ver_name,
+        server_patch_name,
+        server_patch_url,
+        server_patch_sha256,
+        server_patch_size,
+        client_patch_name,
+        client_patch_size,
+        release_notes,
+        apply_items,
+        delete_items,
+        protected_skipped,
+        client_only_items,
+    } = *input;
     let srv_mb = if server_patch_size > 0 {
         server_patch_size as f64 / (1024.0 * 1024.0)
     } else {
@@ -781,13 +811,26 @@ fn cleanup_conflicting_releases_for_tag<F: FnMut(&str)>(
     tag: &str,
     log: &mut F,
 ) -> Result<()> {
-    let out = new_hidden_command("gh")
-        .args(["api", &format!("repos/{repo}/releases?per_page=30")])
-        .output()?;
-    if !out.status.success() {
-        return Ok(());
+    let endpoint = format!("repos/{repo}/releases?per_page=100");
+    let mut last_err = String::new();
+    let mut body: Option<String> = None;
+    for attempt in 1..=3 {
+        let out = new_hidden_command("gh").args(["api", &endpoint]).output()?;
+        if out.status.success() {
+            body = Some(String::from_utf8_lossy(&out.stdout).to_string());
+            break;
+        }
+        last_err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if attempt < 3 {
+            log(&format!(
+                "  檢查既有 Release 失敗（第 {attempt}/3 次），重試中：{last_err}"
+            ));
+            std::thread::sleep(std::time::Duration::from_secs(attempt));
+        }
     }
-    let body = String::from_utf8_lossy(&out.stdout);
+    let Some(body) = body else {
+        bail!("無法查詢 GitHub 既有 Release 以確認標籤衝突：{last_err}");
+    };
     let (draft_ids, has_published) = find_conflicting_releases_for_tag(&body, tag)?;
     if has_published {
         bail!("GitHub 上已存在正式發佈的 {tag}，請改用新版本標籤以避免覆蓋既有補丁鏈。");
@@ -936,6 +979,7 @@ pub fn run_publish_with_logger<F: FnMut(&str)>(
         let overlay_root = stage_root.join("overlay_root");
         std::fs::create_dir_all(&overlay_root)?;
 
+        let mut overlay_rels: HashSet<String> = HashSet::new();
         for spec in &opts.overlay_files {
             let (rel, local_path, _) = resolve_overlay_mapping(spec, &products_root)?;
             if is_excluded_rel_path(&rel, None) {
@@ -950,14 +994,29 @@ pub fn run_publish_with_logger<F: FnMut(&str)>(
             let sha = compute_sha256(&dst)?;
             remove_index_key_ci(&mut idx_map, &rel);
             idx_map.insert(rel.clone(), FileIndexEntry { sha256: sha, size: sz });
+            overlay_rels.insert(rel.to_lowercase());
             log(&format!(
                 "  + Overlay: {rel} ({:.2} MB)",
                 sz as f64 / (1024.0 * 1024.0)
             ));
         }
 
+        let mut conflicts = Vec::new();
+        let mut resolved_deletes = Vec::new();
         for del_raw in &opts.delete_rel_paths {
             let del_rel = resolve_delete_rel_path(del_raw, Some(&prev_index), &fallback_srv_mods)?;
+            if overlay_rels.contains(&del_rel.to_lowercase()) {
+                conflicts.push(del_rel.clone());
+            }
+            resolved_deletes.push(del_rel);
+        }
+        if !conflicts.is_empty() {
+            bail!(
+                "同一檔案不可同時出現在「新增／更新」與「刪除」清單：{}",
+                conflicts.join("、")
+            );
+        }
+        for del_rel in resolved_deletes {
             if remove_index_key_ci(&mut idx_map, &del_rel) {
                 log(&format!("  - Delete: {del_rel}"));
             } else {
@@ -1103,8 +1162,13 @@ pub fn run_publish_with_logger<F: FnMut(&str)>(
                     server_zip_files.push(k.clone());
                 }
             }
+            let src_patch = if cls.scope == "client-only" {
+                client_patch_name.clone()
+            } else {
+                server_patch_name.clone()
+            };
             let rec = SyncActionItem {
-                source_patch: server_patch_name.clone(),
+                source_patch: src_patch,
                 path: k.clone(),
                 change: change.to_string(),
                 category: cls.category,
@@ -1126,8 +1190,13 @@ pub fn run_publish_with_logger<F: FnMut(&str)>(
         if cls.scope != "server-only" {
             client_delete_files.push(k.clone());
         }
+        let src_patch = if cls.scope == "client-only" {
+            client_patch_name.clone()
+        } else {
+            server_patch_name.clone()
+        };
         let rec = SyncActionItem {
-            source_patch: server_patch_name.clone(),
+            source_patch: src_patch,
             path: k.clone(),
             change: "deleted".to_string(),
             category: cls.category,
@@ -1143,10 +1212,15 @@ pub fn run_publish_with_logger<F: FnMut(&str)>(
         }
     }
 
-    // Pre-check server-only files against prev_index to prevent duplicate releases
+    // Pre-check server-only files against prev_index & server-only deletes to prevent duplicate/conflicting releases
+    let srv_del_set: HashSet<String> = srv_deletes_norm.iter().map(|s| s.to_lowercase()).collect();
+    let mut srv_conflicts = Vec::new();
     let mut resolved_server_only: Vec<(String, PathBuf, u64, String, bool)> = Vec::new();
     for spec in &opts.server_only_files {
         let (rel, local_path, _) = resolve_overlay_mapping(spec, &products_root)?;
+        if srv_del_set.contains(&rel.to_lowercase()) {
+            srv_conflicts.push(rel.clone());
+        }
         let sz = std::fs::metadata(&local_path)?.len();
         let sha = compute_sha256(&local_path)?;
         let is_dup = get_index_entry_ci(&prev_index, &rel)
@@ -1156,6 +1230,12 @@ pub fn run_publish_with_logger<F: FnMut(&str)>(
             log(&format!("  [警告] {rel} 內容與上一版 ({prev_tag}) 完全相同！"));
         }
         resolved_server_only.push((rel, local_path, sz, sha, is_dup));
+    }
+    if !srv_conflicts.is_empty() {
+        bail!(
+            "同一純伺服端檔案不可同時出現在「新增／更新」與「刪除」清單：{}",
+            srv_conflicts.join("、")
+        );
     }
 
     if added.is_empty()
@@ -1392,22 +1472,22 @@ pub fn run_publish_with_logger<F: FnMut(&str)>(
     let diff_path = final_out_dir.join("diff-summary.json");
     write_text_utf8_no_bom(&diff_path, &diff_json)?;
 
-    let sync_md = build_server_sync_markdown(
-        &prev_tag,
-        &tag,
-        &version_name,
-        &server_patch_name,
-        &s_url,
-        &s_hash,
-        s_size,
-        &client_patch_name,
-        c_size,
-        &release_notes,
-        &server_apply,
-        &server_delete,
-        &server_protected,
-        &client_only,
-    );
+    let sync_md = build_server_sync_markdown(&ServerSyncMarkdownInput {
+        from_tag: &prev_tag,
+        to_tag: &tag,
+        ver_name: &version_name,
+        server_patch_name: &server_patch_name,
+        server_patch_url: &s_url,
+        server_patch_sha256: &s_hash,
+        server_patch_size: s_size,
+        client_patch_name: &client_patch_name,
+        client_patch_size: c_size,
+        release_notes: &release_notes,
+        apply_items: &server_apply,
+        delete_items: &server_delete,
+        protected_skipped: &server_protected,
+        client_only_items: &client_only,
+    });
     let sync_md_path = final_out_dir.join("server-sync.md");
     write_text_utf8_no_bom(&sync_md_path, &sync_md)?;
 

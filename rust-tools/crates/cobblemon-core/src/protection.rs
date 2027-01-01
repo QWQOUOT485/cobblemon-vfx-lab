@@ -116,11 +116,16 @@ pub mod personal {
                         continue;
                     }
                 }
-                if !values.contains_key(&k) {
-                    ordered_keys.push(k.clone());
-                    values.insert(k, v);
-                } else if OPTIONS_FROM_NEW.contains(&k.as_str()) {
-                    values.insert(k, v);
+                match values.entry(k) {
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        ordered_keys.push(e.key().clone());
+                        e.insert(v);
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut e) => {
+                        if OPTIONS_FROM_NEW.contains(&e.key().as_str()) {
+                            e.insert(v);
+                        }
+                    }
                 }
             }
         }

@@ -54,7 +54,7 @@ public final class MegaLimitConfig {
                         value = DEFAULT_MAX_MEGAS;
                     }
                 } else {
-                    writeDefaultConfig(DEFAULT_MAX_MEGAS);
+                    appendDefaultKey(DEFAULT_MAX_MEGAS);
                 }
             }
         } catch (IOException e) {
@@ -77,6 +77,13 @@ public final class MegaLimitConfig {
                 + KEY_MAX_MEGAS + "=" + defaultValue + "\n";
         Files.writeString(CONFIG_PATH, content, StandardCharsets.UTF_8);
         LOGGER.info("Created default config at {} (max_megas={})", CONFIG_PATH, defaultValue);
+    }
+
+    private static void appendDefaultKey(int defaultValue) throws IOException {
+        String existing = Files.readString(CONFIG_PATH, StandardCharsets.UTF_8);
+        String sep = existing.isEmpty() || existing.endsWith("\n") ? "" : "\n";
+        Files.writeString(CONFIG_PATH, existing + sep + KEY_MAX_MEGAS + "=" + defaultValue + "\n", StandardCharsets.UTF_8);
+        LOGGER.info("Appended missing {}={} to {} (preserved existing entries).", KEY_MAX_MEGAS, defaultValue, CONFIG_PATH);
     }
 
     static int clamp(int value) {

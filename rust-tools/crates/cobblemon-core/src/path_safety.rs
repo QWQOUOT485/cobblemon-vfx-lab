@@ -102,6 +102,7 @@ pub fn clear_readonly_if_exists(path: &Path) {
         let mut perms = meta.permissions();
         if perms.readonly() {
             #[cfg(windows)]
+            #[allow(clippy::permissions_set_readonly_false)]
             {
                 perms.set_readonly(false);
                 let _ = std::fs::set_permissions(path, perms);
