@@ -755,6 +755,58 @@ fn run_gh_captured<F: FnMut(&str)>(args: &[String], log: &mut F) -> Result<()> {
     Ok(())
 }
 
+pub fn find_conflicting_releases_for_tag(releases_json: &str, tag: &str) -> Result<(Vec<u64>, bool)> {
+    let items: Vec<Value> = serde_json::from_str(releases_json)?;
+    let mut draft_ids = Vec::new();
+    let mut has_published = false;
+    for item in items {
+        let item_tag = item.get("tag_name").and_then(|v| v.as_str()).unwrap_or("");
+        if !item_tag.eq_ignore_ascii_case(tag) {
+            continue;
+        }
+        let is_draft = item.get("draft").and_then(|v| v.as_bool()).unwrap_or(false);
+        if is_draft {
+            if let Some(id) = item.get("id").and_then(|v| v.as_u64()) {
+                draft_ids.push(id);
+            }
+        } else {
+            has_published = true;
+        }
+    }
+    Ok((draft_ids, has_published))
+}
+
+fn cleanup_conflicting_releases_for_tag<F: FnMut(&str)>(
+    repo: &str,
+    tag: &str,
+    log: &mut F,
+) -> Result<()> {
+    let out = new_hidden_command("gh")
+        .args(["api", &format!("repos/{repo}/releases?per_page=30")])
+        .output()?;
+    if !out.status.success() {
+        return Ok(());
+    }
+    let body = String::from_utf8_lossy(&out.stdout);
+    let (draft_ids, has_published) = find_conflicting_releases_for_tag(&body, tag)?;
+    if has_published {
+        bail!("GitHub 上已存在正式發佈的 {tag}，請改用新版本標籤以避免覆蓋既有補丁鏈。");
+    }
+    for draft_id in draft_ids {
+        log(&format!(
+            "  發現同標籤殘留草稿 Release (id={draft_id})，正在自動清理以避免資產與 metadata.zip 錯位..."
+        ));
+        let args = vec![
+            "api".to_string(),
+            "-X".to_string(),
+            "DELETE".to_string(),
+            format!("repos/{repo}/releases/{draft_id}"),
+        ];
+        run_gh_captured(&args, log)?;
+    }
+    Ok(())
+}
+
 fn upload_with_retry<F: FnMut(&str)>(tag: &str, file_path: &Path, repo: &str, log: &mut F) -> Result<()> {
     let fname = file_path
         .file_name()
@@ -1468,6 +1520,7 @@ pub fn run_publish_with_logger<F: FnMut(&str)>(
         "--draft".into(),
     ]);
 
+    cleanup_conflicting_releases_for_tag(&opts.repo, &tag, &mut log)?;
     run_gh_captured(&create_args, &mut log)?;
 
     for fp in &files_to_upload {

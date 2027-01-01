@@ -431,3 +431,25 @@ fn test_legacy_client_settings_defaults() {
     assert!(!parsed.launch_on_startup);
     assert_eq!(parsed.last_notified_tag, "");
 }
+
+#[test]
+fn test_find_conflicting_releases_for_tag() {
+    use crate::publish::find_conflicting_releases_for_tag;
+    let json = r#"[
+        {"id": 101, "tag_name": "v6.1FIX.16", "draft": true},
+        {"id": 102, "tag_name": "V6.1FIX.16", "draft": true},
+        {"id": 103, "tag_name": "v6.1FIX.15", "draft": false},
+        {"id": 104, "tag_name": "v6.1FIX.14", "draft": true}
+    ]"#;
+    let (drafts, has_pub) = find_conflicting_releases_for_tag(json, "v6.1FIX.16").unwrap();
+    assert_eq!(drafts, vec![101, 102]);
+    assert!(!has_pub);
+
+    let (drafts2, has_pub2) = find_conflicting_releases_for_tag(json, "v6.1FIX.15").unwrap();
+    assert!(drafts2.is_empty());
+    assert!(has_pub2);
+
+    let (drafts3, has_pub3) = find_conflicting_releases_for_tag(json, "v6.1FIX.17").unwrap();
+    assert!(drafts3.is_empty());
+    assert!(!has_pub3);
+}
