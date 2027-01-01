@@ -2,7 +2,7 @@
 
 提供玩家**一鍵純補丁更新（保留鍵位與個人化設定）**、**伺服器更新器／跨平台 CLI 自動同步**，以及 **Mega 進化特效資源與開發文件**。
 
-**相關文件**　**[進化特效擴展模組](docs/evolution-vfx-mod.md)** · **[伺服器 AI 同步手冊](docs/SERVER_AI_README.md)** · **[對戰特效研究報告](reports/prism-battle-vfx/README.md)** · **[全特效模組願景與路線圖](ROADMAP.md)**
+**相關文件**　**[進化特效擴展模組](docs/evolution-vfx-mod.md)** · **[招式特效製作與驗收規範（v2.0）](reports/prism-battle-vfx/production-standard.md)** · **[伺服器 AI 同步手冊](docs/SERVER_AI_README.md)** · **[對戰特效歷史研究報告](reports/prism-battle-vfx/README.md)** · **[全特效模組願景與路線圖](ROADMAP.md)**
 
 > **靈感來源與致謝**：本開源專案的內容基於以下原作者於 Bilibili 的分享進行靈感發想與改編，請前往原影片支持原作者：
 > - **整合包靈感與基礎來自 **在职玩家JoStar**：https://www.bilibili.com/video/BV1WZUVzDEzV/
@@ -101,4 +101,4 @@ py Wide/build.py "D:\Game\mods\mega_showdown.jar"
 
 ## 開發路線圖與規格文件
 
-為維持公開 GitHub 倉庫精簡，內部開發路線圖、技術規格書、實驗報告與預覽影片／截圖集中存放於本機工作區（`D:\寶可夢工作\ROADMAP.md` 與 `D:\寶可夢工作\07_規劃與規格\`）。本倉庫僅保留程式碼、建置工具與必要公開文件。
+為維持公開 GitHub 倉庫精簡，公開總規範集中於 [AGENTS.md](AGENTS.md)、[ROADMAP.md](ROADMAP.md) 與 [reports/prism-battle-vfx/production-standard.md](reports/prism-battle-vfx/production-standard.md)；內部單招規格書、實驗數據與預覽影片／截圖集中存放於本機工作區（`D:\寶可夢工作\ROADMAP.md` 與 `D:\寶可夢工作\07_規劃與規格\`）。
