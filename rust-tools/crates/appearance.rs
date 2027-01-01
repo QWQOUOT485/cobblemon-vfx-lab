@@ -9,25 +9,98 @@ use std::sync::Arc;
 
 const HUNINN_FONT: &[u8] = include_bytes!("../assets/jf-openhuninn-2.1.ttf");
 
+fn load_first_existing_font(candidates: &[std::path::PathBuf]) -> Option<Vec<u8>> {
+    for path in candidates {
+        if path.is_file() {
+            if let Ok(bytes) = std::fs::read(path) {
+                if !bytes.is_empty() {
+                    return Some(bytes);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn system_cjk_font_candidates() -> Vec<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        let windir = std::env::var_os("WINDIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+        let fonts = windir.join("Fonts");
+        vec![
+            fonts.join("msyh.ttc"),
+            fonts.join("simhei.ttf"),
+            fonts.join("msjh.ttc"),
+            fonts.join("simsun.ttc"),
+        ]
+    }
+    #[cfg(target_os = "macos")]
+    {
+        vec![
+            std::path::PathBuf::from("/System/Library/Fonts/PingFang.ttc"),
+            std::path::PathBuf::from("/System/Library/Fonts/STHeiti Light.ttc"),
+        ]
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        vec![
+            std::path::PathBuf::from("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+            std::path::PathBuf::from("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"),
+            std::path::PathBuf::from("/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc"),
+        ]
+    }
+}
+
+fn system_symbol_font_candidates() -> Vec<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        let windir = std::env::var_os("WINDIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+        let fonts = windir.join("Fonts");
+        vec![fonts.join("seguisym.ttf"), fonts.join("segoeui.ttf")]
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
 pub fn install_cjk_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
 
-    // Embedded cute rounded TC font ONLY (no 21 MB system msjh.ttc bloat).
-    // egui default_fonts remain as automatic fallback for ASCII/symbols.
+    // Embedded cute rounded TC font as primary (keeps EXE lean).
+    // Runtime system CJK & symbol fonts provide fallback for Simplified Chinese
+    // mod filenames (e.g. 扩/展/战/斗/神/兽) and symbols (e.g. ✓).
     fonts.font_data.insert(
         "huninn".to_owned(),
         Arc::new(FontData::from_static(HUNINN_FONT)),
     );
-    fonts
-        .families
-        .entry(FontFamily::Proportional)
-        .or_default()
-        .insert(0, "huninn".to_owned());
-    fonts
-        .families
-        .entry(FontFamily::Monospace)
-        .or_default()
-        .insert(0, "huninn".to_owned());
+    let mut fallback_keys: Vec<String> = vec!["huninn".to_owned()];
+
+    if let Some(bytes) = load_first_existing_font(&system_cjk_font_candidates()) {
+        fonts.font_data.insert(
+            "cjk_fallback".to_owned(),
+            Arc::new(FontData::from_owned(bytes)),
+        );
+        fallback_keys.push("cjk_fallback".to_owned());
+    }
+    if let Some(bytes) = load_first_existing_font(&system_symbol_font_candidates()) {
+        fonts.font_data.insert(
+            "sym_fallback".to_owned(),
+            Arc::new(FontData::from_owned(bytes)),
+        );
+        fallback_keys.push("sym_fallback".to_owned());
+    }
+
+    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+        let entry = fonts.families.entry(family).or_default();
+        for (idx, key) in fallback_keys.iter().enumerate() {
+            entry.insert(idx, key.clone());
+        }
+    }
     ctx.set_fonts(fonts);
 }
 

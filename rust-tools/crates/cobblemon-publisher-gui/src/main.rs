@@ -177,8 +177,8 @@ impl PublisherApp {
             ("mods/cobblemon-mega-limit.jar", 9359),
             ("mods/cobblemon-evolution-vfx.jar", 2_731_976),
             ("mods/san-cobblemon招式技能.jar", 145_853_866),
-            ("mods/old-unused-example-1.0.0.jar", 524_288),
-            ("mods/legacy-helper-0.9.jar", 120_400),
+            ("mods/san-cobblemon神兽特效扩展-1.0.0.jar", 385_000_000),
+            ("mods/jo包扩展-cobblemon战斗特效-2.0.1.jar", 404_644_000),
             ("mods/[功能-蘋果皮]appleskin-fabric-mc1.21-3.0.6.jar", 64_200),
             ("mods/[寶可夢-本體]Cobblemon-fabric-1.8.4+1.21.1.jar", 128_000_000),
             ("resourcepacks/Mega Eclipse Wide Radiance.zip", 340_502),
@@ -221,14 +221,18 @@ impl PublisherApp {
             scope_color: theme::ACCENT_CYAN,
         });
         self.staged_adds.push(StagedAdd {
-            local_path: PathBuf::from(r"D:\寶可夢工作\05_成品區\cobblemon-mega-limit.jar"),
-            rel_path: "mods/cobblemon-mega-limit.jar".to_string(),
-            size: 9_359,
+            local_path: PathBuf::from(r"D:\寶可夢工作\05_成品區\jo包扩展-cobblemon战斗特效-2.0.1.jar"),
+            rel_path: "mods/jo包扩展-cobblemon战斗特效-2.0.1.jar".to_string(),
+            size: 404_644_000,
             scope_label: "雙端".to_string(),
             scope_color: theme::ACCENT_GREEN,
         });
         self.staged_deletes.push(StagedDelete {
-            rel_path: "mods/old-unused-example-1.0.0.jar".to_string(),
+            rel_path: "mods/san-cobblemon招式技能.jar".to_string(),
+            in_baseline: true,
+        });
+        self.staged_deletes.push(StagedDelete {
+            rel_path: "mods/san-cobblemon神兽特效扩展-1.0.0.jar".to_string(),
             in_baseline: true,
         });
         self.log("已載入線上基準 v6.1FIX.12（管理模組 248 / 伺服端 204）", theme::ACCENT_GREEN, false);
@@ -1153,49 +1157,71 @@ impl PublisherApp {
                         );
                         ui.add_space(4.0);
 
-                        // Selected delete chips
+                        // Selected delete rows (stacked full-width so long filenames never clip)
                         if !self.staged_deletes.is_empty() {
                             let mut remove_del: Option<usize> = None;
                             egui::ScrollArea::vertical()
                                 .id_salt("del_selected_scroll")
-                                .max_height(56.0)
+                                .max_height(60.0)
                                 .show(ui, |ui| {
-                                    ui.horizontal_wrapped(|ui| {
-                                        for (i, d) in self.staged_deletes.iter().enumerate() {
-                                            let tag_col = if d.in_baseline {
-                                                theme::ACCENT_GREEN
-                                            } else {
-                                                theme::ACCENT_AMBER
-                                            };
-                                            let tag_txt = if d.in_baseline { "基準內" } else { "自訂" };
-                                            Frame::NONE
-                                                .fill(Color32::from_rgb(56, 24, 24))
-                                                .stroke(Stroke::new(1.0_f32, theme::ACCENT_RED.gamma_multiply(0.55)))
-                                                .corner_radius(CornerRadius::same(6))
-                                                .inner_margin(Margin::symmetric(6, 2))
-                                                .show(ui, |ui| {
-                                                    ui.horizontal(|ui| {
-                                                        ui.label(
-                                                            RichText::new(format!("- {} [{tag_txt}]", d.rel_path))
+                                    ui.set_min_width(ui.available_width());
+                                    for (i, d) in self.staged_deletes.iter().enumerate() {
+                                        let tag_col = if d.in_baseline {
+                                            theme::ACCENT_GREEN
+                                        } else {
+                                            theme::ACCENT_AMBER
+                                        };
+                                        let tag_txt = if d.in_baseline { "基準內" } else { "自訂" };
+                                        Frame::NONE
+                                            .fill(Color32::from_rgb(56, 24, 24))
+                                            .stroke(Stroke::new(
+                                                1.0_f32,
+                                                theme::ACCENT_RED.gamma_multiply(0.55),
+                                            ))
+                                            .corner_radius(CornerRadius::same(6))
+                                            .inner_margin(Margin::symmetric(7, 3))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    let row_w = ui.available_width();
+                                                    let right_reserve = 68.0_f32;
+                                                    ui.add_sized(
+                                                        [(row_w - right_reserve).max(80.0), 16.0],
+                                                        egui::Label::new(
+                                                            RichText::new(format!("- {}", d.rel_path))
                                                                 .size(10.5)
                                                                 .color(tag_col),
-                                                        );
-                                                        if ui
-                                                            .add_enabled(
-                                                                !self.is_busy,
-                                                                egui::Button::new(
-                                                                    RichText::new("×").size(11.5).color(theme::ACCENT_RED),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                    ui.with_layout(
+                                                        Layout::right_to_left(Align::Center),
+                                                        |ui| {
+                                                            if ui
+                                                                .add_enabled(
+                                                                    !self.is_busy,
+                                                                    egui::Button::new(
+                                                                        RichText::new("×")
+                                                                            .size(11.5)
+                                                                            .color(theme::ACCENT_RED),
+                                                                    )
+                                                                    .min_size(Vec2::new(18.0, 16.0))
+                                                                    .frame(false),
                                                                 )
-                                                                .frame(false),
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            remove_del = Some(i);
-                                                        }
-                                                    });
+                                                                .clicked()
+                                                            {
+                                                                remove_del = Some(i);
+                                                            }
+                                                            ui.label(
+                                                                RichText::new(format!("[{tag_txt}]"))
+                                                                    .size(10.0)
+                                                                    .color(tag_col.gamma_multiply(0.9)),
+                                                            );
+                                                        },
+                                                    );
                                                 });
-                                        }
-                                    });
+                                            });
+                                        ui.add_space(3.0);
+                                    }
                                 });
                             if let Some(idx) = remove_del {
                                 self.staged_deletes.remove(idx);
