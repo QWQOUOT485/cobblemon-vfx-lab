@@ -9,10 +9,13 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 
 public class MegaLimitMixinPlugin implements IMixinConfigPlugin {
     private boolean megaShowdownLoaded;
+    private boolean cobblemonLoaded;
 
     @Override
     public void onLoad(String mixinPackage) {
-        this.megaShowdownLoaded = FabricLoader.getInstance().isModLoaded("mega_showdown");
+        FabricLoader loader = FabricLoader.getInstance();
+        this.megaShowdownLoaded = loader.isModLoaded("mega_showdown");
+        this.cobblemonLoaded = loader.isModLoaded("cobblemon");
     }
 
     @Override
@@ -22,6 +25,9 @@ public class MegaLimitMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if (mixinClassName.endsWith(".GraalShowdownUnbundlerMixin")) {
+            return this.cobblemonLoaded;
+        }
         return this.megaShowdownLoaded;
     }
 

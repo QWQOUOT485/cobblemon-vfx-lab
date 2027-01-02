@@ -447,6 +447,9 @@ impl ServerUpdaterApp {
     }
 
     fn spawn_rollback(&mut self, ctx: egui::Context) {
+        if self.is_busy {
+            return;
+        }
         let Some(sd) = self.server_dir.clone() else {
             return;
         };
@@ -648,19 +651,25 @@ impl ServerUpdaterApp {
                                 .map(|sd| load_server_sync_state(sd))
                                 .unwrap_or_default();
                             let local_tag = st.tag.clone();
+                            let has_protected_config_skips = pl
+                                .protected_skipped
+                                .iter()
+                                .any(|it| srv_prot::is_config_path(&it.path));
                             if !local_tag.eq_ignore_ascii_case(&manifest.tag) && pl.client_only_skipped_count > 0 {
-                                if let Some(ref sd) = self.server_dir {
-                                    st.tag = manifest.tag.clone();
-                                    st.version_name = manifest.version_name.clone();
-                                    let _ = save_server_sync_state(sd, &mut st);
-                                    self.refresh_labels();
+                                if !has_protected_config_skips {
+                                    if let Some(ref sd) = self.server_dir {
+                                        st.tag = manifest.tag.clone();
+                                        st.version_name = manifest.version_name.clone();
+                                        let _ = save_server_sync_state(sd, &mut st);
+                                        self.refresh_labels();
+                                    }
                                 }
                                 self.status_text = format!(
                                     "伺服器已是最新狀態（{} 僅含客戶端變更，免停服同步）",
                                     manifest.tag
                                 );
                             } else {
-                                if !local_tag.eq_ignore_ascii_case(&manifest.tag) {
+                                if !local_tag.eq_ignore_ascii_case(&manifest.tag) && !has_protected_config_skips {
                                     if let Some(ref sd) = self.server_dir {
                                         st.tag = manifest.tag.clone();
                                         st.version_name = manifest.version_name.clone();
@@ -1452,11 +1461,14 @@ impl eframe::App for ServerUpdaterApp {
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
-                                .checkbox(
-                                    &mut self.settings.protect_existing_configs,
-                                    RichText::new("保護既有設定 (config/)")
-                                        .size(12.5)
-                                        .color(theme::TEXT_SECONDARY),
+                                .add_enabled(
+                                    !self.is_busy,
+                                    egui::Checkbox::new(
+                                        &mut self.settings.protect_existing_configs,
+                                        RichText::new("保護既有設定 (config/)")
+                                            .size(12.5)
+                                            .color(theme::TEXT_SECONDARY),
+                                    ),
                                 )
                                 .changed()
                             {
@@ -1971,6 +1983,7 @@ fn run_self_test_selfupdate() -> Result<()> {
     pass += 1;
 
     let marker = tmp.join("srv_marker.txt");
+    let log_name = format!("cobblemon-srv-selftest-{}.log", std::process::id());
     let opts = SelfUpdateScriptOptions {
         pid: 0,
         target_exe: target.clone(),
@@ -1979,7 +1992,7 @@ fn run_self_test_selfupdate() -> Result<()> {
         relaunch_exe: target.clone(),
         relaunch_args: format!("--self-update-verify-marker \"{}\"", marker.display()),
         work_dir: tmp.join("work"),
-        log_file_name: format!("cobblemon-srv-selftest-{}.log", std::process::id()),
+        log_file_name: log_name.clone(),
         mutex_prefix: "CobblemonSrvSelfTest".to_string(),
         max_wait_iterations: 4,
         max_backup_retries: 5,
@@ -1999,7 +2012,14 @@ fn run_self_test_selfupdate() -> Result<()> {
         bail!("marker mismatch: {body}");
     }
     pass += 1;
-    let _ = std::fs::remove_dir_all(&tmp);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let _ = std::fs::remove_file(get_log_file_path(&log_name));
+    for _ in 0..5 {
+        if !tmp.exists() || std::fs::remove_dir_all(&tmp).is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
     println!("SELF_TEST_SELFUPDATE PASS ({pass}/{pass}, via={via})");
     Ok(())
 }

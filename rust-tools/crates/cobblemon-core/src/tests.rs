@@ -510,3 +510,70 @@ fn test_extract_tag_from_release_location() {
         None
     );
 }
+
+#[test]
+fn test_get_world_dir_name_with_cjk_lines() {
+    let dir = tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("server.properties"),
+        "motd=A歡迎來到方可夢伺服器\nLevel-Name=sky_world\n",
+    )
+    .unwrap();
+    assert_eq!(srv_prot::get_world_dir_name(dir.path()), "sky_world");
+}
+
+#[test]
+fn test_resolve_safe_child_path_rejects_dot_root() {
+    let dir = tempdir().unwrap();
+    assert!(resolve_safe_child_path(dir.path(), ".").is_err());
+    assert!(resolve_safe_child_path(dir.path(), "./").is_err());
+    assert!(resolve_safe_child_path(dir.path(), "././").is_err());
+}
+
+#[test]
+fn test_contains_path_boundary() {
+    use crate::path_safety::contains_path_boundary;
+    let base = "d:/game/lets go [6.1]";
+    assert!(!contains_path_boundary(
+        "-dgame=d:/game/lets go [6.1fix]/mods",
+        base
+    ));
+    assert!(contains_path_boundary(
+        "-dgame=d:/game/lets go [6.1]/mods",
+        base
+    ));
+    assert!(contains_path_boundary(
+        "\"d:/game/lets go [6.1]\"",
+        base
+    ));
+    assert!(contains_path_boundary("d:/game/lets go [6.1]", base));
+}
+
+#[test]
+fn test_find_conflicting_releases_paginated_arrays() {
+    use crate::publish::find_conflicting_releases_for_tag;
+    let json = r#"[
+        {"id": 1, "tag_name": "v6.1FIX.1", "draft": false}
+    ][
+        {"id": 202, "tag_name": "v6.1FIX.26", "draft": true},
+        {"id": 203, "tag_name": "v6.1FIX.25", "draft": false}
+    ]"#;
+    let (drafts, has_pub) = find_conflicting_releases_for_tag(json, "v6.1FIX.26").unwrap();
+    assert_eq!(drafts, vec![202]);
+    assert!(!has_pub);
+    let (drafts2, has_pub2) = find_conflicting_releases_for_tag(json, "v6.1FIX.25").unwrap();
+    assert!(drafts2.is_empty());
+    assert!(has_pub2);
+}
+
+#[test]
+fn test_preview_overlay_mapping_allows_equals_in_filename() {
+    let dir = tempdir().unwrap();
+    let jar = dir.path().join("mod=1.0.jar");
+    std::fs::write(&jar, b"fake").unwrap();
+    let (rel, resolved, leaf) =
+        crate::publish::preview_overlay_mapping(&jar.to_string_lossy(), dir.path()).unwrap();
+    assert_eq!(rel, "mods/mod=1.0.jar");
+    assert_eq!(leaf, "mod=1.0.jar");
+    assert!(resolved.is_file());
+}

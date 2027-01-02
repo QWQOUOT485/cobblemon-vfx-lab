@@ -47,6 +47,10 @@ pub fn resolve_safe_child_path(root_dir: &Path, rel_path: &str) -> Result<PathBu
         normalized_parts.push(comp);
     }
 
+    if normalized_parts.is_empty() {
+        bail!("偵測到無效的相對路徑（不可指向根目錄本身）：{rel_path}");
+    }
+
     // Double-check using Path::components on the raw clean string
     for c in Path::new(&clean).components() {
         match c {
@@ -146,4 +150,35 @@ pub fn write_text_utf8_no_bom(path: &Path, content: &str) -> Result<()> {
     std::fs::write(path, content.as_bytes())
         .with_context(|| format!("寫入檔案失敗：{}", path.display()))?;
     Ok(())
+}
+
+/// Checks whether `needle` appears in `haystack` delimited by path/argument boundaries
+/// so `.../6.1FIX` does not falsely match `.../6.1`. Both inputs should be lowercased
+/// and slash-normalized.
+pub fn contains_path_boundary(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    let n_len = needle.len();
+    let mut start = 0usize;
+    while let Some(rel_idx) = haystack[start..].find(needle) {
+        let idx = start + rel_idx;
+        let before_ok = idx == 0
+            || matches!(
+                bytes[idx - 1],
+                b' ' | b'\t' | b'"' | b'\'' | b'=' | b':' | b';' | b',' | b'('
+            );
+        let after_idx = idx + n_len;
+        let after_ok = after_idx == bytes.len()
+            || matches!(
+                bytes[after_idx],
+                b'/' | b'\\' | b'"' | b'\'' | b' ' | b'\t' | b':' | b';' | b',' | b')'
+            );
+        if before_ok && after_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
 }

@@ -762,8 +762,27 @@ impl PublisherApp {
                         self.staged_deletes.clear();
                         self.notes_input.clear();
                         self.version_name_input.clear();
+                        let next_tag = suggest_next_tag(Some(&res.tag));
+                        let mod_cnt = res
+                            .baseline
+                            .manifest
+                            .as_ref()
+                            .map(|m| m.managed_mods.len())
+                            .unwrap_or(0);
+                        let srv_cnt = res.baseline.server_managed_mods.len();
+                        self.baseline = Some(res.baseline);
+                        self.baseline_error = None;
+                        self.tag_input = next_tag.clone();
                         self.tag_auto_filled = true;
-                        self.reload_baseline();
+                        self.refresh_delete_flags();
+                        self.log(
+                            format!(
+                                "已直接更新本機基準至 {}（管理模組 {mod_cnt} / 伺服端 {srv_cnt}），預設下一版：{next_tag}",
+                                res.tag
+                            ),
+                            theme::ACCENT_GREEN,
+                            false,
+                        );
                     } else {
                         self.info_popup = Some((
                             "DryRun 打包完成".to_string(),

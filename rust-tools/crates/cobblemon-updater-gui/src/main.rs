@@ -271,6 +271,17 @@ impl UpdaterApp {
         app
     }
 
+    fn save_settings_preserving_notified(&mut self, clear_notified: bool) {
+        let mut disk = load_client_settings(&self.settings_path);
+        if clear_notified {
+            self.settings.last_notified_tag.clear();
+            disk.last_notified_tag.clear();
+        } else {
+            self.settings.last_notified_tag = disk.last_notified_tag.clone();
+        }
+        let _ = save_client_settings(&self.settings_path, &self.settings);
+    }
+
     fn hide_to_tray(&mut self, ctx: &egui::Context, show_tip: bool) {
         if let Ok(exe) = std::env::current_exe() {
             tray::ensure_tray_daemon(&exe, show_tip);
@@ -326,7 +337,7 @@ impl UpdaterApp {
             Some(v) => {
                 self.version_dir = Some(v.clone());
                 self.settings.game_dir = v.to_string_lossy().to_string();
-                let _ = save_client_settings(&self.settings_path, &self.settings);
+                self.save_settings_preserving_notified(false);
                 if self.settings.bg_notify_enabled {
                     tray::notify_tray_reload();
                 }
@@ -928,8 +939,7 @@ impl UpdaterApp {
                         );
                     }
                     if !self.settings.last_notified_tag.is_empty() {
-                        self.settings.last_notified_tag.clear();
-                        let _ = save_client_settings(&self.settings_path, &self.settings);
+                        self.save_settings_preserving_notified(true);
                     }
                     if self.settings.bg_notify_enabled {
                         tray::notify_tray_reload();
@@ -1273,7 +1283,13 @@ impl eframe::App for UpdaterApp {
                         .corner_radius(CornerRadius::same(12))
                         .min_size(Vec2::new(0.0, 26.0));
                         if ui
-                            .add_enabled(!self.is_busy && self.preview_out.is_none(), t_btn)
+                            .add_enabled(
+                                !self.is_busy
+                                    && self.preview_out.is_none()
+                                    && self.settings.bg_notify_enabled,
+                                t_btn,
+                            )
+                            .on_disabled_hover_text("請先開啟背景通知設定後再縮到系統匣")
                             .clicked()
                         {
                             self.hide_to_tray(ctx, true);
@@ -1405,7 +1421,7 @@ impl eframe::App for UpdaterApp {
                                 )
                                 .changed()
                             {
-                                let _ = save_client_settings(&self.settings_path, &self.settings);
+                                self.save_settings_preserving_notified(false);
                             }
                         });
                     },
@@ -1815,6 +1831,7 @@ impl eframe::App for UpdaterApp {
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
                     ui.set_min_width(430.0);
+                    let prev_bg_enabled = self.settings.bg_notify_enabled;
                     if ui
                         .checkbox(
                             &mut self.settings.bg_notify_enabled,
@@ -1826,6 +1843,21 @@ impl eframe::App for UpdaterApp {
                         .changed()
                     {
                         settings_dirty = true;
+                        #[cfg(windows)]
+                        if prev_bg_enabled
+                            && !self.settings.bg_notify_enabled
+                            && self.settings.launch_on_startup
+                        {
+                            let exe = std::env::current_exe().unwrap_or_default();
+                            match tray::set_launch_on_startup(false, &exe) {
+                                Ok(()) => {
+                                    self.settings.launch_on_startup = false;
+                                }
+                                Err(e) => {
+                                    startup_err = Some(e.to_string());
+                                }
+                            }
+                        }
                     }
 
                     ui.add_space(8.0);
@@ -1953,11 +1985,14 @@ impl eframe::App for UpdaterApp {
                         }
                         if theme::secondary_button(
                             ui,
-                            self.preview_out.is_none() && !self.is_busy,
+                            self.preview_out.is_none()
+                                && !self.is_busy
+                                && self.settings.bg_notify_enabled,
                             "立即縮小至系統匣",
                             12.5,
                             Vec2::new(124.0, 32.0),
                         )
+                        .on_disabled_hover_text("請先開啟背景通知設定後再縮到系統匣")
                         .clicked()
                         {
                             hide_now = true;
@@ -1980,7 +2015,7 @@ impl eframe::App for UpdaterApp {
                 });
 
             if settings_dirty {
-                let _ = save_client_settings(&self.settings_path, &self.settings);
+                self.save_settings_preserving_notified(false);
                 if self.preview_out.is_none() {
                     if self.settings.bg_notify_enabled {
                         if let Ok(exe) = std::env::current_exe() {
@@ -2169,6 +2204,7 @@ fn run_self_test_selfupdate() -> Result<()> {
     // Real helper spawn & marker verification test
     let marker = tmp.join("relaunch_marker.txt");
     let work_dir = tmp.join("work");
+    let log_name = format!("cobblemon-client-selftest-{}.log", std::process::id());
     let opts = SelfUpdateScriptOptions {
         pid: 0,
         target_exe: target.clone(),
@@ -2177,7 +2213,7 @@ fn run_self_test_selfupdate() -> Result<()> {
         relaunch_exe: target.clone(),
         relaunch_args: format!("--self-update-verify-marker \"{}\"", marker.display()),
         work_dir,
-        log_file_name: format!("cobblemon-client-selftest-{}.log", std::process::id()),
+        log_file_name: log_name.clone(),
         mutex_prefix: "CobblemonClientSelfTest".to_string(),
         max_wait_iterations: 4,
         max_backup_retries: 5,
@@ -2204,7 +2240,14 @@ fn run_self_test_selfupdate() -> Result<()> {
         bail!("helper ({via}) 未在時限內產生 relaunch marker");
     }
 
-    let _ = std::fs::remove_dir_all(&tmp);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let _ = std::fs::remove_file(get_log_file_path(&log_name));
+    for _ in 0..5 {
+        if !tmp.exists() || std::fs::remove_dir_all(&tmp).is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
     println!("SELF_TEST_SELFUPDATE PASS ({pass}/{pass}, via={via})");
     Ok(())
 }
@@ -2294,9 +2337,14 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
-    if !is_special_mode && tray::focus_existing_gui_window() {
-        return Ok(());
-    }
+    let _gui_guard = if !is_special_mode {
+        match tray::acquire_gui_instance_guard() {
+            Some(g) => Some(g),
+            None => return Ok(()),
+        }
+    } else {
+        None
+    };
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("方可夢啟動更新器")

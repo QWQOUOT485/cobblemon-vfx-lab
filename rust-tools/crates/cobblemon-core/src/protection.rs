@@ -169,8 +169,10 @@ pub mod personal {
             if item.is_empty() || seen.contains(&key) {
                 continue;
             }
-            let keep = if key.starts_with("file/") {
-                let pack_name = &item[5..];
+            let keep = if let Some(pack_name) = item
+                .get(5..)
+                .filter(|_| item.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("file/")))
+            {
                 match version_dir {
                     None => true,
                     Some(vd) => vd.join("resourcepacks").join(pack_name).exists(),
@@ -395,25 +397,16 @@ pub mod server {
                 if ln.is_empty() || ln.starts_with('#') {
                     continue;
                 }
-                if let Some(rest) = ln.strip_prefix("level-name=") {
-                    let val = rest.trim();
-                    if !val.is_empty()
-                        && !val.contains('/')
-                        && !val.contains('\\')
-                        && !val.contains("..")
-                    {
-                        return val.to_string();
-                    }
-                }
-                // Case-insensitive match
-                if ln.len() >= 11 && ln[..11].eq_ignore_ascii_case("level-name=") {
-                    let val = ln[11..].trim();
-                    if !val.is_empty()
-                        && !val.contains('/')
-                        && !val.contains('\\')
-                        && !val.contains("..")
-                    {
-                        return val.to_string();
+                if let Some((k, rest)) = ln.split_once('=') {
+                    if k.trim().eq_ignore_ascii_case("level-name") {
+                        let val = rest.trim();
+                        if !val.is_empty()
+                            && !val.contains('/')
+                            && !val.contains('\\')
+                            && !val.contains("..")
+                        {
+                            return val.to_string();
+                        }
                     }
                 }
             }

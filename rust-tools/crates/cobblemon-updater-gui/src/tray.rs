@@ -53,6 +53,7 @@ mod platform {
     const TRAY_CLASS_NAME: &str = "CobblemonUpdaterTrayWindowClass";
     const MAIN_WINDOW_TITLE: &str = "方可夢啟動更新器";
     const DAEMON_MUTEX_NAME: &str = r"Local\CobblemonUpdaterTrayDaemonMutex";
+    const GUI_MUTEX_NAME: &str = r"Local\CobblemonUpdaterGuiMutex";
     const RUN_KEY_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     const RUN_VALUE_NAME: &str = "CobblemonUpdater";
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -92,6 +93,7 @@ mod platform {
         taskbar_created_msg: u32,
         hicon_raw: Mutex<isize>,
         owns_icon: AtomicBool,
+        last_gui_spawn: Mutex<Option<Instant>>,
     }
 
     impl DaemonShared {
@@ -210,6 +212,40 @@ mod platform {
         }
     }
 
+    pub struct GuiInstanceGuard {
+        handle: HANDLE,
+    }
+
+    impl Drop for GuiInstanceGuard {
+        fn drop(&mut self) {
+            if !self.handle.is_null() {
+                unsafe {
+                    CloseHandle(self.handle);
+                }
+                self.handle = null_mut();
+            }
+        }
+    }
+
+    pub fn acquire_gui_instance_guard() -> Option<GuiInstanceGuard> {
+        let mutex_name_w = to_wide_null(GUI_MUTEX_NAME);
+        unsafe {
+            let h = CreateMutexW(null(), 0, mutex_name_w.as_ptr());
+            if !h.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
+                CloseHandle(h);
+                let deadline = Instant::now() + Duration::from_millis(1500);
+                while Instant::now() < deadline {
+                    if focus_existing_gui_window() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
+                return None;
+            }
+            Some(GuiInstanceGuard { handle: h })
+        }
+    }
+
     pub fn is_tray_daemon_running() -> bool {
         unsafe { !find_tray_hwnd().is_null() }
     }
@@ -227,10 +263,10 @@ mod platform {
         unsafe {
             let hwnd = find_tray_hwnd();
             if !hwnd.is_null() {
+                PostMessageW(hwnd, WM_TRAY_RELOAD, 0, 0);
                 if show_hid_tip {
                     PostMessageW(hwnd, WM_TRAY_HID_TIP, 0, 0);
                 }
-                PostMessageW(hwnd, WM_TRAY_RELOAD, 0, 0);
                 return true;
             }
         }
@@ -361,11 +397,19 @@ mod platform {
         Shell_NotifyIconW(NIM_DELETE, &nid);
     }
 
-    fn open_or_focus_gui(exe_path: &Path) {
+    fn open_or_focus_gui(shared: &DaemonShared) {
         if focus_existing_gui_window() {
             return;
         }
-        let _ = Command::new(exe_path).arg("--from-tray").spawn();
+        if let Ok(mut last) = shared.last_gui_spawn.lock() {
+            if let Some(t) = *last {
+                if t.elapsed() < Duration::from_millis(1500) {
+                    return;
+                }
+            }
+            *last = Some(Instant::now());
+        }
+        let _ = Command::new(&shared.exe_path).arg("--from-tray").spawn();
     }
 
     fn trigger_exit(hwnd: HWND, shared: &DaemonShared) {
@@ -390,7 +434,7 @@ mod platform {
         }
         let show_txt = to_wide_null("顯示更新器視窗");
         let chk_txt = to_wide_null("立即檢查更新");
-        let exit_txt = to_wide_null("結束更新器");
+        let exit_txt = to_wide_null("結束背景常駐");
 
         AppendMenuW(menu, MF_STRING, ID_MENU_SHOW, show_txt.as_ptr());
         AppendMenuW(menu, MF_STRING, ID_MENU_CHECK, chk_txt.as_ptr());
@@ -414,7 +458,7 @@ mod platform {
         DestroyMenu(menu);
 
         match cmd {
-            ID_MENU_SHOW => open_or_focus_gui(&shared.exe_path),
+            ID_MENU_SHOW => open_or_focus_gui(shared),
             ID_MENU_CHECK => {
                 let _ = shared.cmd_tx.send(MonitorCmd::CheckNow);
             }
@@ -440,7 +484,7 @@ mod platform {
                     let event_code = (lparam as u32) & 0xFFFF;
                     match event_code {
                         WM_LBUTTONUP | WM_LBUTTONDBLCLK | NIN_BALLOONUSERCLICK => {
-                            open_or_focus_gui(&shared.exe_path);
+                            open_or_focus_gui(&shared);
                         }
                         WM_RBUTTONUP | WM_CONTEXTMENU => {
                             show_context_menu(hwnd, &shared);
@@ -491,12 +535,16 @@ mod platform {
                     return 0;
                 }
                 WM_TRAY_HID_TIP => {
-                    let mins = shared.interval_mins.load(Ordering::Relaxed).max(1);
+                    let s = load_client_settings(&default_client_settings_path());
+                    let mins = s.check_interval_mins.max(1);
+                    shared.interval_mins.store(mins, Ordering::Relaxed);
                     let hicon =
                         *shared.hicon_raw.lock().unwrap_or_else(|e| e.into_inner()) as HICON;
-                    let body = format!(
-                        "將每 {mins} 分鐘背景檢查新補丁；右鍵系統匣圖示可完全結束。"
-                    );
+                    let body = if s.bg_notify_enabled {
+                        format!("將每 {mins} 分鐘背景檢查新補丁；右鍵系統匣圖示可結束背景常駐。")
+                    } else {
+                        "目前已關閉背景檢查；右鍵系統匣圖示可開啟視窗或結束背景常駐。".to_string()
+                    };
                     show_tray_balloon(hwnd, hicon, "方可夢啟動更新器已縮到系統匣", &body);
                     return 0;
                 }
@@ -730,6 +778,7 @@ mod platform {
                 taskbar_created_msg,
                 hicon_raw: Mutex::new(hicon as isize),
                 owns_icon: AtomicBool::new(owns_icon),
+                last_gui_spawn: Mutex::new(None),
             });
             if let Ok(mut slot) = shared_slot().lock() {
                 *slot = Some(shared.clone());
@@ -876,6 +925,12 @@ mod platform {
         false
     }
 
+    pub struct GuiInstanceGuard;
+
+    pub fn acquire_gui_instance_guard() -> Option<GuiInstanceGuard> {
+        Some(GuiInstanceGuard)
+    }
+
     pub fn is_tray_daemon_running() -> bool {
         false
     }
@@ -907,7 +962,7 @@ mod platform {
 }
 
 pub use platform::{
-    ensure_tray_daemon, focus_existing_gui_window, is_tray_daemon_running, notify_tray_reload,
+    acquire_gui_instance_guard, ensure_tray_daemon, is_tray_daemon_running, notify_tray_reload,
     run_tray_daemon, send_tray_test_notification, set_launch_on_startup, stop_tray_daemon,
 };
 

@@ -2,17 +2,17 @@ package com.cobblemonmegalimit;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Properties;
+import net.fabricmc.loader.api.FabricLoader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public final class MegaLimitConfig {
     private static final Logger LOGGER = LoggerFactory.getLogger("CobblemonMegaLimit");
-    private static final Path CONFIG_PATH = Path.of("config", "cobblemon-mega-limit.properties");
+    private static final Path CONFIG_PATH = resolveConfigPath();
     private static final String KEY_MAX_MEGAS = "max_megas";
     private static final int DEFAULT_MAX_MEGAS = 3;
     private static final int MIN_MEGAS = 1;
@@ -84,6 +84,14 @@ public final class MegaLimitConfig {
         String sep = existing.isEmpty() || existing.endsWith("\n") ? "" : "\n";
         Files.writeString(CONFIG_PATH, existing + sep + KEY_MAX_MEGAS + "=" + defaultValue + "\n", StandardCharsets.UTF_8);
         LOGGER.info("Appended missing {}={} to {} (preserved existing entries).", KEY_MAX_MEGAS, defaultValue, CONFIG_PATH);
+    }
+
+    private static Path resolveConfigPath() {
+        try {
+            return FabricLoader.getInstance().getConfigDir().resolve("cobblemon-mega-limit.properties");
+        } catch (Throwable ignored) {
+            return Path.of("config", "cobblemon-mega-limit.properties");
+        }
     }
 
     static int clamp(int value) {

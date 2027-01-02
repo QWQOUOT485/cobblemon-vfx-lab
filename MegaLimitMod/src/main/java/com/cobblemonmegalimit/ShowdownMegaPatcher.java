@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import net.fabricmc.loader.api.FabricLoader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -37,7 +38,15 @@ public final class ShowdownMegaPatcher {
     }
 
     public static void apply(int maxMegas) {
-        applyToDir(Path.of("showdown", "sim"), maxMegas);
+        applyToDir(resolveShowdownSimDir(), maxMegas);
+    }
+
+    private static Path resolveShowdownSimDir() {
+        try {
+            return FabricLoader.getInstance().getGameDir().resolve("showdown").resolve("sim");
+        } catch (Throwable ignored) {
+            return Path.of("showdown", "sim");
+        }
     }
 
     public static void applyToDir(Path simDir, int maxMegas) {

@@ -2,8 +2,8 @@ use crate::hash::compute_sha256;
 use crate::net::{download_file, fetch_diff_summary_json, is_safe_https_url};
 use crate::patch_chain::find_patch_chain_with_fallback;
 use crate::path_safety::{
-    clear_readonly_if_exists, format_bytes, normalize_rel, resolve_safe_child_path, strip_bom,
-    write_text_utf8_no_bom,
+    clear_readonly_if_exists, contains_path_boundary, format_bytes, normalize_rel,
+    resolve_safe_child_path, strip_bom, write_text_utf8_no_bom,
 };
 use crate::protection::server as srv_prot;
 use crate::schema::{
@@ -148,7 +148,10 @@ pub fn is_server_running(server_dir: &Path) -> bool {
             .cwd()
             .map(|p| p.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase())
             .unwrap_or_default();
-        if cmdline.contains(&norm) || exe.contains(&norm) || (!cwd.is_empty() && (cwd == norm || cwd.starts_with(&format!("{norm}/")))) {
+        if contains_path_boundary(&cmdline, &norm)
+            || contains_path_boundary(&exe, &norm)
+            || (!cwd.is_empty() && (cwd == norm || cwd.starts_with(&format!("{norm}/"))))
+        {
             return true;
         }
     }
@@ -586,9 +589,14 @@ where
     L: FnMut(String),
 {
     let ts = Local::now().format("%Y%m%d%H%M%S").to_string();
-    let backup_dir = server_dir
-        .join("backups")
-        .join(format!("sync_{}_{ts}", sanitize_tag_for_path(&plan.to_tag)));
+    let backups_root = server_dir.join("backups");
+    let base_name = format!("sync_{}_{ts}", sanitize_tag_for_path(&plan.to_tag));
+    let mut backup_dir = backups_root.join(&base_name);
+    let mut suffix = 1u32;
+    while backup_dir.exists() {
+        backup_dir = backups_root.join(format!("{base_name}-{suffix}"));
+        suffix += 1;
+    }
     std::fs::create_dir_all(&backup_dir)?;
 
     let mut rb = RollbackManifest {
@@ -674,8 +682,18 @@ where
 
     if let Err(err) = apply_res {
         on_log(format!("套用過程發生錯誤，正在自動回滾至備份：{err}"));
-        let _ = rollback_from_backup(server_dir, &backup_dir);
-        return Err(err);
+        match rollback_from_backup_internal(server_dir, &backup_dir, false, false) {
+            Ok((restored, removed)) => {
+                on_log(format!(
+                    "自動回滾完成：已恢復 {restored} 個舊檔、移除 {removed} 個新增檔。"
+                ));
+                return Err(err);
+            }
+            Err(rb_err) => {
+                on_log(format!("自動回滾失敗：{rb_err}（備份位於 {}）", backup_dir.display()));
+                bail!("套用失敗：{err}\n且自動回滾也失敗：{rb_err}\n備份目錄：{}", backup_dir.display());
+            }
+        }
     }
 
     let mut state = ServerSyncState {
@@ -692,7 +710,16 @@ where
 }
 
 pub fn rollback_from_backup(server_dir: &Path, backup_dir: &Path) -> Result<(usize, usize)> {
-    if is_server_running(server_dir) {
+    rollback_from_backup_internal(server_dir, backup_dir, true, true)
+}
+
+fn rollback_from_backup_internal(
+    server_dir: &Path,
+    backup_dir: &Path,
+    check_running: bool,
+    update_state: bool,
+) -> Result<(usize, usize)> {
+    if check_running && is_server_running(server_dir) {
         bail!("偵測到 Minecraft 伺服器正在運行中！請先在 GSM 或主控台安全存檔並完全關服後再還原備份。");
     }
     let manifest_path = backup_dir.join("rollback_manifest.json");
@@ -727,7 +754,7 @@ pub fn rollback_from_backup(server_dir: &Path, backup_dir: &Path) -> Result<(usi
         }
     }
 
-    if !rb.from_tag.is_empty() {
+    if update_state && !rb.from_tag.is_empty() {
         let mut state = load_server_sync_state(server_dir);
         state.tag = rb.from_tag;
         state.last_backup_dir.clear();

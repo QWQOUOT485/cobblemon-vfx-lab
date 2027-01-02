@@ -67,6 +67,7 @@ pub struct PublishResult {
     pub added_count: usize,
     pub modified_count: usize,
     pub deleted_count: usize,
+    pub baseline: BaselineSnapshot,
 }
 
 fn new_hidden_command(program: &str) -> Command {
@@ -115,18 +116,42 @@ pub fn detect_workspace_root(explicit: Option<&Path>) -> PathBuf {
     PathBuf::from(r"D:\寶可夢工作")
 }
 
-pub fn fetch_latest_github_tag(repo: &str) -> Option<String> {
-    let out = new_hidden_command("gh")
+enum LatestTagQuery {
+    Found(String),
+    NoReleases,
+    Failed(String),
+}
+
+fn query_latest_github_tag(repo: &str) -> LatestTagQuery {
+    let out = match new_hidden_command("gh")
         .args(["release", "view", "--repo", repo, "--json", "tagName"])
         .output()
-        .ok()?;
+    {
+        Ok(o) => o,
+        Err(e) => return LatestTagQuery::Failed(format!("無法執行 gh CLI：{e}")),
+    };
     if !out.status.success() {
-        return None;
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if stderr.to_lowercase().contains("release not found") {
+            return LatestTagQuery::NoReleases;
+        }
+        return LatestTagQuery::Failed(stderr);
     }
-    let val: Value = serde_json::from_slice(&out.stdout).ok()?;
-    val.get("tagName")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
+    let val: Value = match serde_json::from_slice(&out.stdout) {
+        Ok(v) => v,
+        Err(e) => return LatestTagQuery::Failed(format!("解析 gh 回應失敗：{e}")),
+    };
+    match val.get("tagName").and_then(|v| v.as_str()) {
+        Some(s) if !s.trim().is_empty() => LatestTagQuery::Found(s.trim().to_string()),
+        _ => LatestTagQuery::Failed("gh 回應缺少 tagName 欄位".to_string()),
+    }
+}
+
+pub fn fetch_latest_github_tag(repo: &str) -> Option<String> {
+    match query_latest_github_tag(repo) {
+        LatestTagQuery::Found(tag) => Some(tag),
+        _ => None,
+    }
 }
 
 #[cfg(windows)]
@@ -171,8 +196,11 @@ fn resolve_overlay_mapping(
 
     let mut rel_path = String::new();
     let local_str: String;
+    let raw_unquoted = raw.trim_matches('"');
 
-    if let Some(eq_idx) = raw.find('=') {
+    if Path::new(raw_unquoted).is_file() {
+        local_str = raw_unquoted.to_string();
+    } else if let Some(eq_idx) = raw.find('=') {
         let left = raw[..eq_idx].trim().trim_matches('"');
         let right = raw[eq_idx + 1..].trim().trim_matches('"');
         if !left.is_empty()
@@ -184,10 +212,10 @@ fn resolve_overlay_mapping(
             rel_path = normalize_safe_rel_path(left)?;
             local_str = right.to_string();
         } else {
-            local_str = raw.trim_matches('"').to_string();
+            local_str = raw_unquoted.to_string();
         }
     } else {
-        local_str = raw.trim_matches('"').to_string();
+        local_str = raw_unquoted.to_string();
     }
 
     let local_path = PathBuf::from(&local_str);
@@ -562,53 +590,112 @@ fn load_previous_baseline<F: FnMut(&str)>(
     stage_root: &Path,
     log: &mut F,
 ) -> Result<(String, Option<Manifest>, FileIndex)> {
-    if let Some(cand_tag) = fetch_latest_github_tag(repo) {
-        if cand_tag.eq_ignore_ascii_case(tag) {
-            bail!("版本標籤 {tag} 已存在於 GitHub Release，請遞增版號後再執行！");
-        }
-        let prev_dl = stage_root.join("prev");
-        std::fs::create_dir_all(&prev_dl)?;
-        let dl_meta = new_hidden_command("gh")
-            .args([
-                "release",
-                "download",
-                &cand_tag,
-                "--repo",
-                repo,
-                "-p",
-                "metadata.zip",
-                "-D",
-                &prev_dl.to_string_lossy(),
-                "--clobber",
-            ])
-            .output();
-        if let Ok(out) = dl_meta {
-            let meta_zip = prev_dl.join("metadata.zip");
-            if out.status.success() && meta_zip.is_file() {
-                let bytes = std::fs::read(&meta_zip)?;
-                let m_txt = read_zip_text_entry(&bytes, "manifest.json")?;
-                let prev_manifest: Manifest = serde_json::from_str(strip_bom(&m_txt))?;
-                let idx_txt = read_zip_text_entry(&bytes, "file-index.json").ok().or_else(|| {
-                    std::fs::read_to_string(baselines_dir.join(format!("{cand_tag}_file-index.json"))).ok()
-                });
-                if let Some(it) = idx_txt {
-                    let prev_index: FileIndex = serde_json::from_str(strip_bom(&it))?;
-                    log(&format!("  使用 GitHub 上一版 metadata.zip：{cand_tag}"));
-                    return Ok((cand_tag, Some(prev_manifest), prev_index));
+    let parse_metadata_zip = |bytes: &[u8], fallback_tag: &str| -> Result<(String, Manifest, FileIndex)> {
+        let m_txt = read_zip_text_entry(bytes, "manifest.json")?;
+        let prev_manifest: Manifest = serde_json::from_str(strip_bom(&m_txt))?;
+        let resolved_tag = if !prev_manifest.tag.is_empty() {
+            prev_manifest.tag.clone()
+        } else {
+            fallback_tag.to_string()
+        };
+        let idx_txt = read_zip_text_entry(bytes, "file-index.json").ok().or_else(|| {
+            std::fs::read_to_string(baselines_dir.join(format!("{resolved_tag}_file-index.json"))).ok()
+        });
+        let Some(it) = idx_txt else {
+            bail!("上一版 {resolved_tag} 的 metadata.zip 缺少 file-index.json，且本機無對應基準快取。");
+        };
+        let prev_index: FileIndex = serde_json::from_str(strip_bom(&it))?;
+        Ok((resolved_tag, prev_manifest, prev_index))
+    };
+
+    match query_latest_github_tag(repo) {
+        LatestTagQuery::Found(cand_tag) => {
+            if cand_tag.eq_ignore_ascii_case(tag) {
+                bail!("版本標籤 {tag} 已存在於 GitHub Release，請遞增版號後再執行！");
+            }
+            let prev_dl = stage_root.join("prev");
+            std::fs::create_dir_all(&prev_dl)?;
+            let dl_meta = new_hidden_command("gh")
+                .args([
+                    "release",
+                    "download",
+                    &cand_tag,
+                    "--repo",
+                    repo,
+                    "-p",
+                    "metadata.zip",
+                    "-D",
+                    &prev_dl.to_string_lossy(),
+                    "--clobber",
+                ])
+                .output();
+            if let Ok(out) = dl_meta {
+                let meta_zip = prev_dl.join("metadata.zip");
+                if out.status.success() && meta_zip.is_file() {
+                    let bytes = std::fs::read(&meta_zip)?;
+                    let (resolved_tag, prev_manifest, prev_index) =
+                        parse_metadata_zip(&bytes, &cand_tag)?;
+                    log(&format!("  使用 GitHub 上一版 metadata.zip：{resolved_tag}"));
+                    return Ok((resolved_tag, Some(prev_manifest), prev_index));
+                }
+            }
+            let tag_meta_url = if repo.eq_ignore_ascii_case(crate::REPO_SLUG) {
+                metadata_zip_url_for_tag(&cand_tag)
+            } else {
+                format!(
+                    "https://github.com/{}/releases/download/{cand_tag}/metadata.zip",
+                    repo.trim().trim_matches('/')
+                )
+            };
+            match fetch_bytes(&fresh_url(&tag_meta_url), "CobblemonPublisher", 25) {
+                Ok(bytes) => {
+                    let (resolved_tag, prev_manifest, prev_index) =
+                        parse_metadata_zip(&bytes, &cand_tag)?;
+                    log(&format!("  使用 HTTPS 備援讀取上一版 metadata.zip：{resolved_tag}"));
+                    Ok((resolved_tag, Some(prev_manifest), prev_index))
+                }
+                Err(e) => {
+                    bail!("已偵測到線上最新 Release ({cand_tag})，但無法下載其 metadata.zip（已中止以免抹除歷史補丁鏈）：{e}")
                 }
             }
         }
+        LatestTagQuery::Failed(gh_err) => {
+            let meta_url = if repo.eq_ignore_ascii_case(crate::REPO_SLUG) {
+                METADATA_ZIP_URL.to_string()
+            } else {
+                format!(
+                    "https://github.com/{}/releases/latest/download/metadata.zip",
+                    repo.trim().trim_matches('/')
+                )
+            };
+            match fetch_bytes(&fresh_url(&meta_url), "CobblemonPublisher", 25) {
+                Ok(bytes) => {
+                    let (resolved_tag, prev_manifest, prev_index) =
+                        parse_metadata_zip(&bytes, "")?;
+                    if resolved_tag.eq_ignore_ascii_case(tag) {
+                        bail!("版本標籤 {tag} 已存在於 GitHub Release，請遞增版號後再執行！");
+                    }
+                    log(&format!(
+                        "  [警告] gh 查詢最新標籤失敗，已改用 HTTPS 讀取線上 metadata.zip：{resolved_tag}"
+                    ));
+                    Ok((resolved_tag, Some(prev_manifest), prev_index))
+                }
+                Err(http_err) => {
+                    bail!("無法查詢線上最新 Release（gh 錯誤：{gh_err}；HTTPS 備援錯誤：{http_err}），已中止以免破壞補丁鏈。")
+                }
+            }
+        }
+        LatestTagQuery::NoReleases => {
+            let local_bl = tools_dir.join(format!("baseline_{base_tag}_file-index.json"));
+            if local_bl.is_file() {
+                let txt = std::fs::read_to_string(&local_bl)?;
+                let idx: FileIndex = serde_json::from_str(strip_bom(&txt))?;
+                log(&format!("  使用本機基準索引：{} ({base_tag})", local_bl.display()));
+                return Ok((base_tag.to_string(), None, idx));
+            }
+            bail!("找不到任何舊版索引（GitHub 尚無發佈且缺少 {}）。", local_bl.display());
+        }
     }
-
-    let local_bl = tools_dir.join(format!("baseline_{base_tag}_file-index.json"));
-    if local_bl.is_file() {
-        let txt = std::fs::read_to_string(&local_bl)?;
-        let idx: FileIndex = serde_json::from_str(strip_bom(&txt))?;
-        log(&format!("  使用本機基準索引：{} ({base_tag})", local_bl.display()));
-        return Ok((base_tag.to_string(), None, idx));
-    }
-
-    bail!("找不到任何舊版索引（GitHub 無發佈且缺少 {}）。", local_bl.display());
 }
 
 struct ServerSyncMarkdownInput<'a> {
@@ -786,21 +873,24 @@ fn run_gh_captured<F: FnMut(&str)>(args: &[String], log: &mut F) -> Result<()> {
 }
 
 pub fn find_conflicting_releases_for_tag(releases_json: &str, tag: &str) -> Result<(Vec<u64>, bool)> {
-    let items: Vec<Value> = serde_json::from_str(releases_json)?;
     let mut draft_ids = Vec::new();
     let mut has_published = false;
-    for item in items {
-        let item_tag = item.get("tag_name").and_then(|v| v.as_str()).unwrap_or("");
-        if !item_tag.eq_ignore_ascii_case(tag) {
-            continue;
-        }
-        let is_draft = item.get("draft").and_then(|v| v.as_bool()).unwrap_or(false);
-        if is_draft {
-            if let Some(id) = item.get("id").and_then(|v| v.as_u64()) {
-                draft_ids.push(id);
+    let stream = serde_json::Deserializer::from_str(releases_json).into_iter::<Vec<Value>>();
+    for page in stream {
+        let items = page?;
+        for item in items {
+            let item_tag = item.get("tag_name").and_then(|v| v.as_str()).unwrap_or("");
+            if !item_tag.eq_ignore_ascii_case(tag) {
+                continue;
             }
-        } else {
-            has_published = true;
+            let is_draft = item.get("draft").and_then(|v| v.as_bool()).unwrap_or(false);
+            if is_draft {
+                if let Some(id) = item.get("id").and_then(|v| v.as_u64()) {
+                    draft_ids.push(id);
+                }
+            } else {
+                has_published = true;
+            }
         }
     }
     Ok((draft_ids, has_published))
@@ -815,7 +905,9 @@ fn cleanup_conflicting_releases_for_tag<F: FnMut(&str)>(
     let mut last_err = String::new();
     let mut body: Option<String> = None;
     for attempt in 1..=3 {
-        let out = new_hidden_command("gh").args(["api", &endpoint]).output()?;
+        let out = new_hidden_command("gh")
+            .args(["api", "--paginate", &endpoint])
+            .output()?;
         if out.status.success() {
             body = Some(String::from_utf8_lossy(&out.stdout).to_string());
             break;
@@ -917,7 +1009,9 @@ pub fn run_publish_with_logger<F: FnMut(&str)>(
     if tag.is_empty() {
         bail!("版本標籤不可為空。");
     }
-    if !tag.starts_with('v') {
+    if let Some(rest) = tag.strip_prefix('V') {
+        tag = format!("v{rest}");
+    } else if !tag.starts_with('v') {
         tag = format!("v{tag}");
     }
     let version_name = opts
@@ -972,6 +1066,7 @@ pub fn run_publish_with_logger<F: FnMut(&str)>(
 
     let file_index: FileIndex;
     let effective_src_dir: PathBuf;
+    let mut overlay_rels: HashSet<String> = HashSet::new();
 
     if is_overlay {
         log(&format!("[2/4] 正在以 {prev_tag} 索引為基底套用快推檔案..."));
@@ -979,7 +1074,6 @@ pub fn run_publish_with_logger<F: FnMut(&str)>(
         let overlay_root = stage_root.join("overlay_root");
         std::fs::create_dir_all(&overlay_root)?;
 
-        let mut overlay_rels: HashSet<String> = HashSet::new();
         for spec in &opts.overlay_files {
             let (rel, local_path, _) = resolve_overlay_mapping(spec, &products_root)?;
             if is_excluded_rel_path(&rel, None) {
@@ -1105,9 +1199,13 @@ pub fn run_publish_with_logger<F: FnMut(&str)>(
         Some(n) => n,
         None => {
             let mut lines = Vec::new();
-            let added_mods: Vec<_> = added.iter().filter(|s| s.starts_with("mods/") && s.ends_with(".jar")).filter_map(|s| s.rsplit('/').next()).collect();
-            let mod_mods: Vec<_> = modified.iter().filter(|s| s.starts_with("mods/") && s.ends_with(".jar")).filter_map(|s| s.rsplit('/').next()).collect();
-            let del_mods: Vec<_> = deleted.iter().filter(|s| s.starts_with("mods/") && s.ends_with(".jar")).filter_map(|s| s.rsplit('/').next()).collect();
+            let is_jar_path = |s: &str| {
+                let l = s.to_lowercase();
+                l.starts_with("mods/") && l.ends_with(".jar")
+            };
+            let added_mods: Vec<_> = added.iter().filter(|s| is_jar_path(s)).filter_map(|s| s.rsplit('/').next()).collect();
+            let mod_mods: Vec<_> = modified.iter().filter(|s| is_jar_path(s)).filter_map(|s| s.rsplit('/').next()).collect();
+            let del_mods: Vec<_> = deleted.iter().filter(|s| is_jar_path(s)).filter_map(|s| s.rsplit('/').next()).collect();
             if !added_mods.is_empty() { lines.push(format!("• 新增模組：{}", added_mods.join("、"))); }
             if !mod_mods.is_empty() { lines.push(format!("• 更新模組：{}", mod_mods.join("、"))); }
             if !del_mods.is_empty() { lines.push(format!("• 移除舊模組：{}", del_mods.join("、"))); }
@@ -1215,11 +1313,16 @@ pub fn run_publish_with_logger<F: FnMut(&str)>(
     // Pre-check server-only files against prev_index & server-only deletes to prevent duplicate/conflicting releases
     let srv_del_set: HashSet<String> = srv_deletes_norm.iter().map(|s| s.to_lowercase()).collect();
     let mut srv_conflicts = Vec::new();
+    let mut overlay_srv_overlap = Vec::new();
     let mut resolved_server_only: Vec<(String, PathBuf, u64, String, bool)> = Vec::new();
     for spec in &opts.server_only_files {
         let (rel, local_path, _) = resolve_overlay_mapping(spec, &products_root)?;
-        if srv_del_set.contains(&rel.to_lowercase()) {
+        let rel_lower = rel.to_lowercase();
+        if srv_del_set.contains(&rel_lower) {
             srv_conflicts.push(rel.clone());
+        }
+        if overlay_rels.contains(&rel_lower) {
+            overlay_srv_overlap.push(rel.clone());
         }
         let sz = std::fs::metadata(&local_path)?.len();
         let sha = compute_sha256(&local_path)?;
@@ -1235,6 +1338,12 @@ pub fn run_publish_with_logger<F: FnMut(&str)>(
         bail!(
             "同一純伺服端檔案不可同時出現在「新增／更新」與「刪除」清單：{}",
             srv_conflicts.join("、")
+        );
+    }
+    if !overlay_srv_overlap.is_empty() {
+        bail!(
+            "同一檔案不可同時出現在一般 --overlay 與 --server-only 清單：{}",
+            overlay_srv_overlap.join("、")
         );
     }
 
@@ -1552,6 +1661,13 @@ pub fn run_publish_with_logger<F: FnMut(&str)>(
         server_managed_mods.len()
     ));
 
+    let published_baseline = BaselineSnapshot {
+        prev_tag: tag.clone(),
+        manifest: Some(manifest),
+        file_index,
+        server_managed_mods,
+    };
+
     if opts.dry_run {
         let _ = std::fs::remove_dir_all(&stage_root);
         log(&format!("[DryRun] 打包完成（未上傳 GitHub）：{}", final_out_dir.display()));
@@ -1565,6 +1681,7 @@ pub fn run_publish_with_logger<F: FnMut(&str)>(
             added_count,
             modified_count,
             deleted_count,
+            baseline: published_baseline,
         });
     }
 
@@ -1638,6 +1755,7 @@ pub fn run_publish_with_logger<F: FnMut(&str)>(
         added_count,
         modified_count,
         deleted_count,
+        baseline: published_baseline,
     })
 }
 

@@ -1,8 +1,8 @@
 use crate::hash::compute_sha256;
 use crate::net::{download_file, is_safe_https_url};
 use crate::path_safety::{
-    clear_readonly_if_exists, format_bytes, normalize_rel, resolve_safe_child_path, strip_bom,
-    write_text_utf8_no_bom,
+    clear_readonly_if_exists, contains_path_boundary, format_bytes, normalize_rel,
+    resolve_safe_child_path, strip_bom, write_text_utf8_no_bom,
 };
 use crate::protection::personal;
 use crate::schema::{ClientUserSettings, PatchInfo, UpdaterState};
@@ -99,8 +99,8 @@ pub fn is_version_running(version_dir: &Path) -> bool {
             .cwd()
             .map(|p| p.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase())
             .unwrap_or_default();
-        if cmdline.contains(&norm)
-            || exe.contains(&norm)
+        if contains_path_boundary(&cmdline, &norm)
+            || contains_path_boundary(&exe, &norm)
             || (!cwd.is_empty() && (cwd == norm || cwd.starts_with(&format!("{norm}/"))))
         {
             return true;
